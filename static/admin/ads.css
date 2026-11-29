@@ -1,0 +1,25 @@
+/* Ad management. Loaded after admin.css / profile.css. */
+.ad-cell { display: flex; align-items: center; gap: .75rem; min-width: 0; }
+.ad-thumb { flex: none; width: 96px; height: 54px; object-fit: contain; border: 1px solid var(--line); border-radius: 6px; background: var(--subtle); }
+.ad-cell-text { display: flex; flex-direction: column; min-width: 0; text-align: left; }
+.ad-cell-text small { color: var(--muted); font-size: .75rem; overflow-wrap: anywhere; }
+.ctr { display: block; color: var(--muted); font-size: .72rem; font-weight: 400; }
+
+.placement-page h2 { margin-bottom: .75rem; }
+.placement-list { display: flex; flex-direction: column; }
+.placement-row { display: flex; align-items: center; gap: 1rem; padding: .6rem 0; border-top: 1px solid var(--line); flex-wrap: wrap; }
+.placement-row:first-child { border-top: 0; }
+.placement-name { width: 190px; display: flex; flex-direction: column; flex: none; }
+.placement-name small { color: var(--muted); font-size: .75rem; }
+.placement-ads { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+a.chip.placed { text-decoration: none; color: var(--ink); display: inline-flex; align-items: center; gap: .4rem; }
+a.chip.placed:hover { border-color: var(--accent); }
+
+.slot-group + .slot-group { margin-top: .5rem; }
+.slot-group-title { font-size: .78rem; font-weight: 600; color: var(--muted); margin: .5rem 0 .35rem; text-transform: uppercase; letter-spacing: .05em; }
+.image-preview img { max-height: 200px; }
+
+@media (max-width: 640px) {
+  .placement-name { width: 100%; }
+  .ad-thumb { width: 72px; height: 42px; }
+}

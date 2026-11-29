@@ -15,3 +15,4 @@ pub mod journalist;
 pub mod portal;
 pub mod breaking_news;
 pub mod public_comments;
+pub mod ad;

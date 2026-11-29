@@ -1,0 +1,38 @@
+{% extends "admin/base.html" %}
+{% block title %}Ad placements{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Ads</h1>
+    <p class="subtitle">Every place on the site that can show an ad, and what is booked there right now. When several ads share a place, visitors see one of them at random.</p>
+  </div>
+  {% if can_write %}<a class="btn" href="/ads/new">New ad</a>{% endif %}
+</div>
+
+<nav class="tabs" aria-label="Ads">
+  <a href="/ads">All ads</a>
+  <a href="/ads/placements" aria-current="page">Placements</a>
+</nav>
+
+{% for p in pages %}
+<section class="card section placement-page">
+  <h2>{{ p.title }}</h2>
+  <div class="placement-list">
+    {% for s in p.slots %}
+    <div class="placement-row">
+      <div class="placement-name"><strong>{{ s.label }}</strong><small>{{ s.kind_label }}</small></div>
+      <div class="placement-ads">
+        {% if s.ads.is_empty() %}
+          <span class="badge warn">Empty</span>
+        {% else %}
+          {% for a in s.ads %}
+            <a class="chip placed" href="/ads/{{ a.id }}/edit">{{ a.title }} <span class="badge {% if a.status == "live" %}ok{% else if a.status == "scheduled" %}info{% else if a.status == "expired" %}warn{% endif %}">{{ a.status_label }}</span></a>
+          {% endfor %}
+        {% endif %}
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endfor %}
+{% endblock %}

@@ -20,6 +20,7 @@ pub struct Layout {
     pub photo: String,
     pub initial: String,
     pub flash: Option<String>,
+    pub can_ads: bool,
 }
 
 /// A checkbox in a form (a role or a permission).

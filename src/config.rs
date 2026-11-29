@@ -30,6 +30,10 @@ pub struct AppConfig {
     /// Route of an article page on the Vue site; `{slug}` is replaced.
     pub article_url: String,
     pub admin_seed: Option<AdminSeed>,
+    pub cache_enabled: bool,
+    pub cache_max_mb: u64,
+    pub db_max_connections: u32,
+    pub view_flush_secs: u64,
 }
 
 impl AppConfig {
@@ -75,6 +79,28 @@ impl AppConfig {
             _ => None,
         };
 
+        let cache_enabled = env::var("CACHE_ENABLED")
+            .map(|v| v.eq_ignore_ascii_case("true"))
+            .unwrap_or(true);
+
+        let cache_max_mb = env::var("CACHE_MAX_MB")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(32)
+            .max(1);
+
+        let db_max_connections = env::var("DB_MAX_CONNECTIONS")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(10)
+            .max(1);
+
+        let view_flush_secs = env::var("VIEW_FLUSH_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(30)
+            .max(1);
+
         Self {
             database_url,
             server_port,
@@ -88,6 +114,10 @@ impl AppConfig {
             menu_sub_category_url,
             article_url,
             admin_seed,
+            cache_enabled,
+            cache_max_mb,
+            db_max_connections,
+            view_flush_secs,
         }
     }
 }

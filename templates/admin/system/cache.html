@@ -1,0 +1,52 @@
+{% extends "admin/base.html" %}
+{% block title %}Cache{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Cache</h1>
+    <p class="subtitle">Keeps the public pages in memory so a crowd of visitors does not each trigger database work. Saving anything in the dashboard clears it automatically, so changes show up at once.</p>
+  </div>
+  {% if can_write %}
+  <form method="post" action="/cache/clear" class="inline" data-confirm="Clear the public cache now?">
+    <input type="hidden" name="csrf_token" value="{{ layout.csrf }}">
+    <button type="submit" class="btn btn-secondary">Clear cache now</button>
+  </form>
+  {% endif %}
+</div>
+
+{% if !enabled %}<div class="notice warn">The cache is switched off (CACHE_ENABLED=false). Every visit goes to the database.</div>{% endif %}
+
+<div class="stats">
+  <div class="card stat"><span class="stat-label">Hit rate</span><strong class="stat-value">{{ hit_rate }}</strong></div>
+  <div class="card stat"><span class="stat-label">Served from memory</span><strong class="stat-value">{{ hits }}</strong></div>
+  <div class="card stat"><span class="stat-label">Built from the database</span><strong class="stat-value">{{ misses }}</strong></div>
+  <div class="card stat"><span class="stat-label">Pages in memory</span><strong class="stat-value">{{ entries }}</strong></div>
+  <div class="card stat"><span class="stat-label">Memory used (max {{ max_mb }} MB)</span><strong class="stat-value">{{ size }}</strong></div>
+</div>
+
+<section class="card section">
+  <h2>Article views</h2>
+  <p class="muted small">Views are counted in memory and saved to the database every {{ flush_secs }} seconds, instead of one database write per visit.</p>
+  <dl class="meta">
+    <dt>Waiting to be saved</dt><dd>{{ pending_views }}</dd>
+    <dt>Saved since the server started</dt><dd>{{ flushed_views }}</dd>
+  </dl>
+</section>
+
+<section class="card section">
+  <h2>Ad views and clicks</h2>
+  <p class="muted small">Counted in memory too, and saved with the article views.</p>
+  <dl class="meta">
+    <dt>Waiting to be saved</dt><dd>{{ ad_pending_views }} views, {{ ad_pending_clicks }} clicks</dd>
+    <dt>Saved since the server started</dt><dd>{{ ad_saved_views }} views, {{ ad_saved_clicks }} clicks</dd>
+  </dl>
+</section>
+
+<section class="card section">
+  <h2>History</h2>
+  <dl class="meta">
+    <dt>Times cleared</dt><dd>{{ clears }}</dd>
+    <dt>Last cleared</dt><dd>{{ last_clear }}</dd>
+  </dl>
+</section>
+{% endblock %}

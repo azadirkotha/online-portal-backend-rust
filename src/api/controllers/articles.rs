@@ -167,7 +167,7 @@ pub async fn detail(State(state): State<AppState>, Path(slug): Path<String>) -> 
     let load = public_news::article(&state.db_pool, &state.config.public_base_url, &slug);
     match state.cache.json_opt(format!("article:{slug}"), load).await {
         Ok(Some(res)) => {
-            state.cache.count_view(&slug);
+            state.views.count_view(&slug);
             res
         }
         Ok(None) => not_found("Article"),
@@ -238,4 +238,35 @@ pub async fn search_categories(State(state): State<AppState>) -> Response {
         Ok(res) => res,
         Err(e) => server_error(e),
     }
+}
+
+pub async fn count_view(
+    State(state): State<AppState>,
+    Path(id): Path<i32>,
+) -> StatusCode {
+    if id <= 0 {
+        return StatusCode::BAD_REQUEST;
+    }
+
+    let slug = match sqlx::query_scalar::<_, String>(
+        "SELECT slug
+           FROM articles
+          WHERE id = ?
+            AND status = 'published'",
+    )
+    .bind(id)
+    .fetch_optional(&state.db_pool)
+    .await
+    {
+        Ok(Some(slug)) => slug,
+        Ok(None) => return StatusCode::NOT_FOUND,
+        Err(e) => {
+            eprintln!("article view lookup failed: {e:?}");
+            return StatusCode::INTERNAL_SERVER_ERROR;
+        }
+    };
+
+    state.views.count_view(&slug);
+
+    StatusCode::NO_CONTENT
 }

@@ -1,0 +1,111 @@
+{% extends "admin/base.html" %}
+{% block title %}{% if is_edit %}Edit ad{% else %}New ad{% endif %}{% endblock %}
+{% block head %}
+  <script src="/static/image-field.js" defer></script>
+  <script src="/static/ad-form.js" defer></script>
+{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <a class="back" href="/ads">&larr; Ads</a>
+    <h1>{% if is_edit %}Edit ad{% else %}New ad{% endif %}</h1>
+  </div>
+</div>
+
+<form method="post" action="{% if is_edit %}/ads/{{ id }}{% else %}/ads{% endif %}" id="ad-form" class="stack-lg" data-csrf="{{ layout.csrf }}">
+  <input type="hidden" name="csrf_token" value="{{ layout.csrf }}">
+
+  <section class="card form wide">
+    <h2>The ad</h2>
+    <div class="field">
+      <label for="title">Name</label>
+      <input id="title" type="text" name="title" maxlength="120" value="{{ v.title }}" required>
+      <span class="hint">For your team, and read out to people who cannot see the picture.</span>
+    </div>
+
+    <fieldset>
+      <legend>Type</legend>
+      <div class="choice-grid">
+        {% for k in kinds %}
+        <label class="choice">
+          <input type="radio" name="kind" value="{{ k.value }}" {% if k.checked %}checked{% endif %}>
+          <span><strong>{{ k.label }}</strong><small data-kind-hint="{{ k.value }}">{{ k.hint }}</small></span>
+        </label>
+        {% endfor %}
+      </div>
+    </fieldset>
+
+    <div class="field">
+      <label>Picture</label>
+      <div class="image-field" data-image-field>
+        <input type="hidden" name="image" value="{{ v.image }}" data-image-value>
+        <div class="image-preview" data-image-preview {% if v.image.is_empty() %}hidden{% endif %}><img {% if !v.image.is_empty() %}src="{{ v.image }}"{% endif %} alt="" data-image-img></div>
+        <input type="file" accept="image/jpeg,image/png,image/gif,image/webp" data-image-file hidden>
+        <div class="actions wrap">
+          <button type="button" class="btn btn-secondary btn-sm" data-image-pick>Choose picture</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-image-remove {% if v.image.is_empty() %}hidden{% endif %}>Remove</button>
+        </div>
+        <p class="hint" data-image-status role="status"></p>
+      </div>
+    </div>
+  </section>
+
+  <section class="card form wide">
+    <h2>Link</h2>
+    <div class="field">
+      <label for="link_url">Where a click goes <span class="muted">(optional)</span></label>
+      <input id="link_url" type="text" name="link_url" maxlength="500" value="{{ v.link_url }}" placeholder="https://advertiser.example.com/offer" autocapitalize="none">
+      <span class="hint">Clicks are counted, then the visitor is sent to this address.</span>
+    </div>
+    <label class="choice">
+      <input type="checkbox" name="new_tab" value="on" {% if v.new_tab %}checked{% endif %}>
+      <span><strong>Open in a new tab</strong></span>
+    </label>
+  </section>
+
+  <section class="card form wide">
+    <h2>Schedule</h2>
+    <div class="form-grid">
+      <div class="field">
+        <label for="starts_on">First day</label>
+        <input id="starts_on" type="date" name="starts_on" value="{{ v.starts_on }}">
+        <span class="hint">Leave empty to start straight away.</span>
+      </div>
+      <div class="field">
+        <label for="ends_on">Last day</label>
+        <input id="ends_on" type="date" name="ends_on" value="{{ v.ends_on }}">
+        <span class="hint">This day is included. Leave empty to run until you stop it.</span>
+      </div>
+    </div>
+    <label class="choice">
+      <input type="checkbox" name="is_active" value="on" {% if v.is_active %}checked{% endif %}>
+      <span><strong>Switched on</strong><small>Untick to pause the ad without losing its settings</small></span>
+    </label>
+  </section>
+
+  <section class="card form wide">
+    <div>
+      <h2>Where it appears</h2>
+      <p class="hint">Only places that fit the chosen type are shown. Tick as many as you like.</p>
+    </div>
+    {% for g in groups %}
+    <div class="slot-group" data-group="{{ g.key }}">
+      <div class="slot-group-title">{{ g.title }}</div>
+      <div class="choice-grid">
+        {% for s in g.slots %}
+        <label class="choice" data-slot-kind="{{ s.kind }}">
+          <input type="checkbox" name="slots" value="{{ s.key }}" {% if s.checked %}checked{% endif %}>
+          <span><strong>{{ s.label }}</strong></span>
+        </label>
+        {% endfor %}
+      </div>
+    </div>
+    {% endfor %}
+  </section>
+
+  <div class="actions form-actions">
+    <button type="submit" class="btn">{% if is_edit %}Save ad{% else %}Create ad{% endif %}</button>
+    <a href="/ads" class="btn btn-secondary">Cancel</a>
+  </div>
+</form>
+{% endblock %}

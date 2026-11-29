@@ -1,0 +1,56 @@
+{% extends "admin/base.html" %}
+{% block title %}Ads{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Ads</h1>
+    <p class="subtitle">Banners and boxes shown on the public site. Each ad is booked into the places you choose and can run for a set period.</p>
+  </div>
+  {% if can_write %}
+  <a class="btn" href="/ads/new">
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+    New ad
+  </a>
+  {% endif %}
+</div>
+
+<nav class="tabs" aria-label="Ads">
+  <a href="/ads" aria-current="page">All ads</a>
+  <a href="/ads/placements">Placements</a>
+</nav>
+
+<div class="card table-card">
+  <table class="table">
+    <thead>
+      <tr><th>Ad</th><th>Type</th><th>Placed in</th><th>Runs</th><th>Status</th><th class="num">Clicks / views</th><th><span class="sr-only">Actions</span></th></tr>
+    </thead>
+    <tbody>
+    {% for a in ads %}
+      <tr>
+        <td data-label="Ad">
+          <span class="ad-cell">
+            <img class="ad-thumb" src="{{ a.image }}" alt="" loading="lazy">
+            <span class="ad-cell-text"><strong>{{ a.title }}</strong>{% if a.has_link %}<small>{{ a.link }}</small>{% else %}<small>No link</small>{% endif %}</span>
+          </span>
+        </td>
+        <td data-label="Type">{{ a.kind_label }}</td>
+        <td data-label="Placed in">{% if a.placements.is_empty() %}<span class="muted">Nowhere yet</span>{% else %}{% for p in a.placements %}<span class="chip">{{ p }}</span>{% endfor %}{% endif %}</td>
+        <td data-label="Runs">{{ a.schedule }}</td>
+        <td data-label="Status"><span class="badge {% if a.status == "live" %}ok{% else if a.status == "scheduled" %}info{% else if a.status == "expired" %}warn{% endif %}">{{ a.status_label }}</span></td>
+        <td data-label="Clicks / views" class="num">{{ a.clicks }} / {{ a.impressions }}<small class="ctr">CTR {{ a.ctr }}</small></td>
+        <td class="cell-actions">
+          {% if can_write %}
+          <a class="btn btn-secondary btn-sm" href="/ads/{{ a.id }}/edit">Edit</a>
+          <form method="post" action="/ads/{{ a.id }}/delete" class="inline" data-confirm="Delete the ad &quot;{{ a.title }}&quot;?">
+            <input type="hidden" name="csrf_token" value="{{ layout.csrf }}">
+            <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% if ads.is_empty() %}<p class="empty">No ads yet.</p>{% endif %}
+</div>
+{% endblock %}

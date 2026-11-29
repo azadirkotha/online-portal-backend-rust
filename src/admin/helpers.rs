@@ -55,6 +55,7 @@ pub async fn build_layout(session: &Session, admin: &CurrentAdmin) -> Layout {
         can_menus: admin.has("menu:read"),
         can_settings: admin.has("settings:read"),
         can_breaking: admin.has("breaking:manage"),
+        can_ads: admin.has("ad:read"),
         flash,
     }
 }

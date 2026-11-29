@@ -15,3 +15,5 @@ pub mod uploads;
 pub mod users;
 pub mod journalists;
 pub mod breaking_news;
+pub mod ads;
+pub mod cache_admin;

@@ -7,3 +7,4 @@ pub mod taxonomy;
 pub mod journalist;
 pub mod breaking_news;
 pub mod comments;
+pub mod ads;
