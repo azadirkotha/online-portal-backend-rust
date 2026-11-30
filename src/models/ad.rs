@@ -4,6 +4,7 @@ use chrono::NaiveDate;
 use serde::Serialize;
 use sqlx::{MySql, MySqlPool, Transaction};
 
+use super::ad_billing::{max_rate_minor, money_input, parse_money, STATUS_SQL};
 use super::profile::{clean_line, valid_http_url, valid_upload_path};
 
 // ======================= where ads can appear =======================
@@ -79,6 +80,34 @@ pub fn status_label(status: &str) -> &'static str {
     }
 }
 
+// ======================= how an ad is billed =======================
+
+pub struct BillingDef {
+    pub key: &'static str,
+    pub label: &'static str,
+    /// label of the rate field in the form
+    pub rate_label: &'static str,
+    pub hint: &'static str,
+}
+
+/// The cost itself is calculated in SQL (see COST_SQL in ad_billing.rs); keep the keys in sync.
+pub const BILLING: [BillingDef; 6] = [
+    BillingDef { key: "none", label: "No charge", rate_label: "", hint: "House ad or free of charge. Nothing is billed." },
+    BillingDef { key: "flat", label: "Fixed price", rate_label: "Price for the whole campaign", hint: "One agreed amount, whatever the traffic." },
+    BillingDef { key: "daily", label: "Per day", rate_label: "Price per day", hint: "Charged for every day from the first day to the last day (or today, if it still runs)." },
+    BillingDef { key: "hourly", label: "Per hour", rate_label: "Price per hour", hint: "Charged for every full hour from the first day to the end of the last day (or now)." },
+    BillingDef { key: "cpc", label: "Per click (CPC)", rate_label: "Price per click", hint: "Charged for every click that is counted." },
+    BillingDef { key: "cpm", label: "Per 1,000 views (CPM)", rate_label: "Price per 1,000 views", hint: "Charged for every 1,000 times the ad is shown." },
+];
+
+pub fn billing_def(key: &str) -> Option<&'static BillingDef> {
+    BILLING.iter().find(|b| b.key == key)
+}
+
+pub fn billing_label(key: &str) -> &'static str {
+    billing_def(key).map(|b| b.label).unwrap_or("")
+}
+
 /// Where a click may go: a page on this site or an http(s) address. (Never javascript:, data:, mailto:...)
 pub fn valid_ad_link(url: &str) -> bool {
     let u = url.trim();
@@ -88,6 +117,19 @@ pub fn valid_ad_link(url: &str) -> bool {
         && u.len() <= 500
         && !u.chars().any(|c| c.is_whitespace() || c.is_control());
     site_path || valid_http_url(u)
+}
+
+fn valid_email(e: &str) -> bool {
+    if e.len() > 160 || e.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let Some((local, domain)) = e.split_once('@') else { return false };
+    !local.is_empty() && !domain.contains('@') && domain.contains('.') && !domain.starts_with('.') && !domain.ends_with('.')
+}
+
+/// Trim every line, drop empty lines, keep the line breaks.
+fn clean_block(s: &str) -> String {
+    s.lines().map(clean_line).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
 }
 
 // ======================= the form =======================
@@ -104,6 +146,16 @@ pub struct AdFields {
     pub ends_on: String,
     pub is_active: bool,
     pub slots: Vec<String>,
+    // client
+    pub client_name: String,
+    pub company_name: String,
+    pub client_phone: String,
+    pub client_email: String,
+    pub client_address: String,
+    // billing
+    pub billing_type: String,
+    /// the rate as typed, e.g. "2.50"
+    pub rate: String,
 }
 
 #[derive(Debug, Clone)]
@@ -117,6 +169,13 @@ pub struct AdParsed {
     pub ends_on: Option<String>,
     pub is_active: bool,
     pub slots: Vec<String>,
+    pub client_name: String,
+    pub company_name: String,
+    pub client_phone: String,
+    pub client_email: String,
+    pub client_address: String,
+    pub billing_type: String,
+    pub rate_minor: i64,
 }
 
 fn parse_date(s: &str, msg: &'static str) -> Result<Option<NaiveDate>, &'static str> {
@@ -153,6 +212,45 @@ impl AdFields {
             }
         }
 
+        // client
+        let client_name = clean_line(&self.client_name);
+        if client_name.chars().count() > 120 {
+            return Err("The client name is too long (max 120 characters).");
+        }
+        let company_name = clean_line(&self.company_name);
+        if company_name.chars().count() > 160 {
+            return Err("The company name is too long (max 160 characters).");
+        }
+        let client_phone = clean_line(&self.client_phone);
+        if client_phone.chars().count() > 40 || !client_phone.chars().all(|c| c.is_numeric() || " +-().".contains(c)) {
+            return Err("The contact number can only contain digits, spaces and + - ( ) .");
+        }
+        let client_email = self.client_email.trim().to_string();
+        if !client_email.is_empty() && !valid_email(&client_email) {
+            return Err("The client's email address does not look right.");
+        }
+        let client_address = clean_block(&self.client_address);
+        if client_address.chars().count() > 500 {
+            return Err("The client's address is too long (max 500 characters).");
+        }
+
+        // billing
+        let billing_type = self.billing_type.trim().to_string();
+        if billing_def(&billing_type).is_none() {
+            return Err("Choose how this ad is billed.");
+        }
+        let rate_minor = if billing_type == "none" {
+            0
+        } else {
+            if client_name.is_empty() && company_name.is_empty() {
+                return Err("Add the client name or company name, so the invoice has someone to bill.");
+            }
+            match parse_money(&self.rate) {
+                Some(r) if r > 0 && r <= max_rate_minor(&billing_type) => r,
+                _ => return Err("Enter the rate as a number greater than zero, for example 1500 or 2.50."),
+            }
+        };
+
         // only places of the same kind, each once
         let mut slots: Vec<String> = Vec::new();
         for key in &self.slots {
@@ -171,42 +269,19 @@ impl AdFields {
             ends_on: end.map(|d| d.format("%Y-%m-%d").to_string()),
             is_active: self.is_active,
             slots,
+            client_name,
+            company_name,
+            client_phone,
+            client_email,
+            client_address,
+            billing_type,
+            rate_minor,
         })
     }
 }
 
 // ======================= admin queries =======================
-
-#[derive(Debug, sqlx::FromRow)]
-pub struct AdRow {
-    pub id: i32,
-    pub title: String,
-    pub kind: String,
-    pub image: String,
-    pub link_url: String,
-    pub starts_on: String,
-    pub ends_on: String,
-    pub status: String,
-    pub impressions: i64,
-    pub clicks: i64,
-}
-
-const STATUS_SQL: &str = "CASE WHEN a.is_active = 0 THEN 'paused'
-                               WHEN a.starts_on IS NOT NULL AND a.starts_on > CURDATE() THEN 'scheduled'
-                               WHEN a.ends_on IS NOT NULL AND a.ends_on < CURDATE() THEN 'expired'
-                               ELSE 'live' END";
-
-pub async fn list(pool: &MySqlPool) -> Result<Vec<AdRow>, sqlx::Error> {
-    sqlx::query_as::<_, AdRow>(&format!(
-        "SELECT a.id, a.title, a.kind, a.image, a.link_url,
-                COALESCE(DATE_FORMAT(a.starts_on, '%Y-%m-%d'), '') AS starts_on,
-                COALESCE(DATE_FORMAT(a.ends_on, '%Y-%m-%d'), '') AS ends_on,
-                {STATUS_SQL} AS status, a.impressions, a.clicks
-           FROM ads a ORDER BY a.id DESC"
-    ))
-    .fetch_all(pool)
-    .await
-}
+// The paged / filtered list, the cost calculation and the payments live in ad_billing.rs.
 
 /// ad id -> the slot keys it is placed in
 pub async fn slots_by_ad(pool: &MySqlPool) -> Result<HashMap<i32, Vec<String>>, sqlx::Error> {
@@ -228,6 +303,13 @@ struct EditRow {
     starts_on: String,
     ends_on: String,
     is_active: bool,
+    client_name: String,
+    company_name: String,
+    client_phone: String,
+    client_email: String,
+    client_address: String,
+    billing_type: String,
+    rate_minor: i64,
 }
 
 pub async fn find(pool: &MySqlPool, id: i32) -> Result<Option<AdFields>, sqlx::Error> {
@@ -235,7 +317,8 @@ pub async fn find(pool: &MySqlPool, id: i32) -> Result<Option<AdFields>, sqlx::E
         "SELECT title, kind, image, link_url, new_tab,
                 COALESCE(DATE_FORMAT(starts_on, '%Y-%m-%d'), '') AS starts_on,
                 COALESCE(DATE_FORMAT(ends_on, '%Y-%m-%d'), '') AS ends_on,
-                is_active
+                is_active, client_name, company_name, client_phone, client_email, client_address,
+                billing_type, rate_minor
            FROM ads WHERE id = ?",
     )
     .bind(id)
@@ -253,6 +336,13 @@ pub async fn find(pool: &MySqlPool, id: i32) -> Result<Option<AdFields>, sqlx::E
         ends_on: r.ends_on,
         is_active: r.is_active,
         slots,
+        client_name: r.client_name,
+        company_name: r.company_name,
+        client_phone: r.client_phone,
+        client_email: r.client_email,
+        client_address: r.client_address,
+        billing_type: r.billing_type,
+        rate: if r.rate_minor > 0 { money_input(r.rate_minor) } else { String::new() },
     }))
 }
 
@@ -267,8 +357,10 @@ async fn replace_slots(tx: &mut Transaction<'_, MySql>, id: i32, slots: &[String
 pub async fn create(pool: &MySqlPool, a: &AdParsed) -> Result<i32, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let res = sqlx::query(
-        "INSERT INTO ads (title, kind, image, link_url, new_tab, starts_on, ends_on, is_active)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO ads (title, kind, image, link_url, new_tab, starts_on, ends_on, is_active,
+                          client_name, company_name, client_phone, client_email, client_address,
+                          billing_type, rate_minor, track_token)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, LEFT(SHA2(CONCAT(UUID(), RAND()), 256), 32))",
     )
     .bind(&a.title)
     .bind(&a.kind)
@@ -278,6 +370,13 @@ pub async fn create(pool: &MySqlPool, a: &AdParsed) -> Result<i32, sqlx::Error> 
     .bind(&a.starts_on)
     .bind(&a.ends_on)
     .bind(a.is_active)
+    .bind(&a.client_name)
+    .bind(&a.company_name)
+    .bind(&a.client_phone)
+    .bind(&a.client_email)
+    .bind(&a.client_address)
+    .bind(&a.billing_type)
+    .bind(a.rate_minor)
     .execute(&mut *tx)
     .await?;
     let id = res.last_insert_id() as i32;
@@ -289,7 +388,9 @@ pub async fn create(pool: &MySqlPool, a: &AdParsed) -> Result<i32, sqlx::Error> 
 pub async fn update(pool: &MySqlPool, id: i32, a: &AdParsed) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
     sqlx::query(
-        "UPDATE ads SET title = ?, kind = ?, image = ?, link_url = ?, new_tab = ?, starts_on = ?, ends_on = ?, is_active = ?
+        "UPDATE ads SET title = ?, kind = ?, image = ?, link_url = ?, new_tab = ?, starts_on = ?, ends_on = ?, is_active = ?,
+                client_name = ?, company_name = ?, client_phone = ?, client_email = ?, client_address = ?,
+                billing_type = ?, rate_minor = ?
           WHERE id = ?",
     )
     .bind(&a.title)
@@ -300,6 +401,13 @@ pub async fn update(pool: &MySqlPool, id: i32, a: &AdParsed) -> Result<(), sqlx:
     .bind(&a.starts_on)
     .bind(&a.ends_on)
     .bind(a.is_active)
+    .bind(&a.client_name)
+    .bind(&a.company_name)
+    .bind(&a.client_phone)
+    .bind(&a.client_email)
+    .bind(&a.client_address)
+    .bind(&a.billing_type)
+    .bind(a.rate_minor)
     .bind(id)
     .execute(&mut *tx)
     .await?;
@@ -431,6 +539,11 @@ mod tests {
             ends_on: "2026-11-30".into(),
             is_active: true,
             slots: vec!["home_banner_1".into(), "home_box_1".into(), "home_banner_1".into(), "nope".into(), "tag_banner_1".into()],
+            client_name: "Rahim".into(),
+            company_name: "Acme Ltd".into(),
+            billing_type: "cpc".into(),
+            rate: "2.50".into(),
+            ..Default::default()
         }
     }
 
@@ -480,5 +593,47 @@ mod tests {
         f.starts_on = String::new();
         f.ends_on = String::new();
         assert!(f.parse().is_ok(), "link and dates are optional");
+    }
+
+    #[test]
+    fn client_and_billing_rules() {
+        let p = fields().parse().unwrap();
+        assert_eq!((p.billing_type.as_str(), p.rate_minor), ("cpc", 250));
+        assert_eq!(p.company_name, "Acme Ltd");
+
+        let mut f = fields();
+        f.rate = "0".into();
+        assert!(f.parse().is_err(), "a billed ad needs a rate");
+        let mut f = fields();
+        f.rate = "abc".into();
+        assert!(f.parse().is_err());
+        let mut f = fields();
+        f.billing_type = "weekly".into();
+        assert!(f.parse().is_err(), "unknown billing type");
+        let mut f = fields();
+        f.client_name.clear();
+        f.company_name.clear();
+        assert!(f.parse().is_err(), "a billed ad needs someone to bill");
+
+        let mut f = fields();
+        f.billing_type = "none".into();
+        f.rate = String::new();
+        f.client_name.clear();
+        f.company_name.clear();
+        assert_eq!(f.parse().unwrap().rate_minor, 0, "a free ad needs neither client nor rate");
+
+        let mut f = fields();
+        f.client_email = "not an email".into();
+        assert!(f.parse().is_err());
+        let mut f = fields();
+        f.client_email = "billing@acme.example".into();
+        assert!(f.parse().is_ok());
+        let mut f = fields();
+        f.client_phone = "call me".into();
+        assert!(f.parse().is_err());
+        let mut f = fields();
+        f.client_phone = "+880 1700-000000".into();
+        f.client_address = "  House 1 \n\n Road 2  ".into();
+        assert_eq!(f.parse().unwrap().client_address, "House 1\nRoad 2");
     }
 }

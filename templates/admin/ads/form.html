@@ -1,8 +1,10 @@
 {% extends "admin/base.html" %}
 {% block title %}{% if is_edit %}Edit ad{% else %}New ad{% endif %}{% endblock %}
 {% block head %}
+  <link rel="stylesheet" href="/static/ads.css">
   <script src="/static/image-field.js" defer></script>
   <script src="/static/ad-form.js" defer></script>
+  <script src="/static/ad-billing.js" defer></script>
 {% endblock %}
 {% block content %}
 <div class="page-head">
@@ -10,6 +12,9 @@
     <a class="back" href="/ads">&larr; Ads</a>
     <h1>{% if is_edit %}Edit ad{% else %}New ad{% endif %}</h1>
   </div>
+  {% if is_edit %}
+  <a class="btn btn-secondary" href="/ads/{{ id }}">Billing &amp; invoice</a>
+  {% endif %}
 </div>
 
 <form method="post" action="{% if is_edit %}/ads/{{ id }}{% else %}/ads{% endif %}" id="ad-form" class="stack-lg" data-csrf="{{ layout.csrf }}">
@@ -51,6 +56,35 @@
   </section>
 
   <section class="card form wide">
+    <div>
+      <h2>Client</h2>
+      <p class="hint">Who is paying for this ad. Needed for the invoice. Leave empty for your own (house) ads.</p>
+    </div>
+    <div class="form-grid">
+      <div class="field">
+        <label for="client_name">Client name</label>
+        <input id="client_name" type="text" name="client_name" maxlength="120" value="{{ v.client_name }}" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="company_name">Company name</label>
+        <input id="company_name" type="text" name="company_name" maxlength="160" value="{{ v.company_name }}" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="client_phone">Contact number</label>
+        <input id="client_phone" type="tel" name="client_phone" maxlength="40" value="{{ v.client_phone }}" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="client_email">Email</label>
+        <input id="client_email" type="email" name="client_email" maxlength="160" value="{{ v.client_email }}" autocomplete="off">
+      </div>
+    </div>
+    <div class="field">
+      <label for="client_address">Address</label>
+      <textarea id="client_address" name="client_address" rows="3" maxlength="500">{{ v.client_address }}</textarea>
+    </div>
+  </section>
+
+  <section class="card form wide">
     <h2>Link</h2>
     <div class="field">
       <label for="link_url">Where a click goes <span class="muted">(optional)</span></label>
@@ -81,6 +115,29 @@
       <input type="checkbox" name="is_active" value="on" {% if v.is_active %}checked{% endif %}>
       <span><strong>Switched on</strong><small>Untick to pause the ad without losing its settings</small></span>
     </label>
+  </section>
+
+  <section class="card form wide">
+    <div>
+      <h2>Billing</h2>
+      <p class="hint">How the client is charged. The cost so far is worked out automatically from the clicks, views or time; you record the payments on the ad's billing page.</p>
+    </div>
+    <fieldset>
+      <legend>Charged</legend>
+      <div class="choice-grid">
+        {% for b in billing %}
+        <label class="choice">
+          <input type="radio" name="billing_type" value="{{ b.value }}" data-rate-label="{{ b.rate_label }}" {% if b.checked %}checked{% endif %}>
+          <span><strong>{{ b.label }}</strong><small>{{ b.hint }}</small></span>
+        </label>
+        {% endfor %}
+      </div>
+    </fieldset>
+    <div class="field" data-rate-field>
+      <label for="rate"><span data-rate-unit>Rate</span> ({{ currency }})</label>
+      <input id="rate" type="text" inputmode="decimal" name="rate" value="{{ v.rate }}" placeholder="0.00" autocomplete="off">
+      <span class="hint">Changing the rate later re-prices the whole campaign, including what has already been counted.</span>
+    </div>
   </section>
 
   <section class="card form wide">

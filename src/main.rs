@@ -7,6 +7,7 @@ mod models;
 mod security;
 mod seed;
 mod state;
+mod invoice_pdf;
 
 use axum::http::{
     header::{AUTHORIZATION, CONTENT_TYPE},

@@ -1,4 +1,3 @@
-
 use axum::{
     extract::DefaultBodyLimit,
     http::{header, HeaderValue},
@@ -221,8 +220,7 @@ pub fn create_routes(state: AppState) -> Router {
         )
 
         // --------------------------------------------------
-        // Advertisements
-        // Added in the newer version.
+        // Advertisements (with client billing, payments and invoices)
         // --------------------------------------------------
         .route(
             "/ads",
@@ -231,8 +229,19 @@ pub fn create_routes(state: AppState) -> Router {
         .route("/ads/new", get(ads::new_form))
         .route("/ads/placements", get(ads::placements))
         .route("/ads/:id/edit", get(ads::edit_form))
-        .route("/ads/:id", post(ads::update))
+        // CHANGED: GET shows the billing page, POST saves the edited ad
+        .route(
+            "/ads/:id",
+            get(ads::billing).post(ads::update),
+        )
         .route("/ads/:id/delete", post(ads::delete))
+        // NEW: payments and the invoice PDF
+        .route("/ads/:id/payments", post(ads::add_payment))
+        .route(
+            "/ads/:id/payments/:pid/delete",
+            post(ads::delete_payment),
+        )
+        .route("/ads/:id/invoice.pdf", get(ads::invoice))
 
         // --------------------------------------------------
         // Cache administration

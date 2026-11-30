@@ -1,0 +1,152 @@
+{% extends "admin/base.html" %}
+{% block title %}Billing · {{ ad.title }}{% endblock %}
+{% block head %}
+  <link rel="stylesheet" href="/static/ads.css">
+{% endblock %}
+{% block content %}
+<div class="ads-page">
+
+<div class="page-head">
+  <div>
+    <a class="back" href="/ads">&larr; Ads</a>
+    <h1>{{ ad.title }}</h1>
+    <p class="subtitle">{{ ad.kind_label }} · {{ ad.schedule }} · <span class="badge {% if ad.status == "live" %}ok{% else if ad.status == "scheduled" %}info{% else if ad.status == "expired" %}warn{% endif %}">{{ ad.status_label }}</span></p>
+  </div>
+  <div class="actions wrap">
+    <a class="btn" href="/ads/{{ ad.id }}/invoice.pdf">Download invoice (PDF)</a>
+    {% if can_write %}<a class="btn btn-secondary" href="/ads/{{ ad.id }}/edit">Edit ad</a>{% endif %}
+  </div>
+</div>
+
+<div class="ab-stats">
+  <div class="ab-stat">
+    <span class="ab-label">Billing</span>
+    <strong>{{ ad.billing_label }}</strong>
+    {% if ad.billed %}<small>{{ ad.usage }}</small>{% endif %}
+  </div>
+  <div class="ab-stat">
+    <span class="ab-label">Cost so far ({{ currency }})</span>
+    <strong>{{ ad.cost }}</strong>
+  </div>
+  <div class="ab-stat">
+    <span class="ab-label">Paid ({{ currency }})</span>
+    <strong>{{ ad.paid }}</strong>
+  </div>
+  <div class="ab-stat {% if ad.pay_status == "unpaid" || ad.pay_status == "partial" %}ab-stat-warn{% else if ad.pay_status == "paid" %}ab-stat-ok{% endif %}">
+    <span class="ab-label">Due ({{ currency }})</span>
+    <strong>{{ ad.due }}</strong>
+    <small>{{ ad.pay_label }}</small>
+  </div>
+</div>
+
+<div class="ab-grid">
+  <section class="ab-card">
+    <h2>Client</h2>
+    {% if ad.has_client %}
+    <dl class="ab-kv">
+      {% if !ad.client_name.is_empty() %}<dt>Name</dt><dd>{{ ad.client_name }}</dd>{% endif %}
+      {% if !ad.company_name.is_empty() %}<dt>Company</dt><dd>{{ ad.company_name }}</dd>{% endif %}
+      {% if !ad.phone.is_empty() %}<dt>Contact number</dt><dd>{{ ad.phone }}</dd>{% endif %}
+      {% if !ad.email.is_empty() %}<dt>Email</dt><dd>{{ ad.email }}</dd>{% endif %}
+      {% if !ad.address.is_empty() %}<dt>Address</dt><dd>{{ ad.address }}</dd>{% endif %}
+    </dl>
+    {% else %}
+    <p class="ab-empty">No client details yet.{% if can_write %} <a href="/ads/{{ ad.id }}/edit">Add them</a>.{% endif %}</p>
+    {% endif %}
+  </section>
+
+  <section class="ab-card">
+    <h2>Traffic</h2>
+    <dl class="ab-kv">
+      <dt>Views</dt><dd>{{ ad.impressions }}</dd>
+      <dt>Clicks</dt><dd>{{ ad.clicks }}</dd>
+      <dt>Click-through rate</dt><dd>{{ ad.ctr }}</dd>
+    </dl>
+  </section>
+</div>
+
+<section class="ab-card">
+  <h2>Payments</h2>
+  {% if payments.is_empty() %}
+  <p class="ab-empty">No payments recorded yet.</p>
+  {% else %}
+  <div class="ab-table-wrap">
+    <table class="ab-table">
+      <thead>
+        <tr><th>Date</th><th>Method</th><th>Note</th><th class="ab-num">Amount ({{ currency }})</th><th><span class="sr-only">Actions</span></th></tr>
+      </thead>
+      <tbody>
+      {% for p in payments %}
+        <tr>
+          <td>{{ p.date }}</td>
+          <td>{{ p.method }}</td>
+          <td>{{ p.note }}</td>
+          <td class="ab-num">{{ p.amount }}</td>
+          <td class="ab-num">
+            {% if can_write %}
+            <form method="post" action="/ads/{{ ad.id }}/payments/{{ p.id }}/delete" data-confirm="Remove this payment of {{ p.amount }}?">
+              <input type="hidden" name="csrf_token" value="{{ layout.csrf }}">
+              <button type="submit" class="btn btn-danger btn-sm">Remove</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+
+{% if can_write %}
+<section class="ab-card">
+  <h2>Record a payment</h2>
+  <form method="post" action="/ads/{{ ad.id }}/payments">
+    <input type="hidden" name="csrf_token" value="{{ layout.csrf }}">
+    <div class="ab-form-grid">
+      <div class="ab-field">
+        <label for="amount">Amount ({{ currency }})</label>
+        <input id="amount" type="text" inputmode="decimal" name="amount" required autocomplete="off">
+      </div>
+      <div class="ab-field">
+        <label for="paid_on">Date (optional)</label>
+        <input id="paid_on" type="date" name="paid_on">
+      </div>
+      <div class="ab-field">
+        <label for="method">Method (optional)</label>
+        <input id="method" type="text" name="method" maxlength="40" placeholder="Cash, bank transfer, cheque">
+      </div>
+      <div class="ab-field">
+        <label for="note">Note (optional)</label>
+        <input id="note" type="text" name="note" maxlength="200">
+      </div>
+    </div>
+    <div class="ab-actions">
+      <button type="submit" class="btn">Record payment</button>
+      <span class="ab-hint">Leave the date empty for today. The amount due updates by itself. To correct a mistake, remove the payment and record it again.</span>
+    </div>
+  </form>
+</section>
+{% endif %}
+
+{% if let Some(t) = tracking %}
+<section class="ab-card">
+  <h2>Live statistics for the client</h2>
+  <p class="ab-hint">Shows the client the real, current views, clicks and click-through rate of this ad, straight from your portal. It shows no prices and no client details. Anyone who has the link can see the numbers, so send it only to the client.</p>
+  <div class="ab-field" style="margin-bottom:.9rem">
+    <label for="snippet">Paste this on the client's own page</label>
+    <textarea id="snippet" class="ab-code" rows="3" readonly>{{ t.snippet }}</textarea>
+  </div>
+  <div class="ab-field" style="margin-bottom:.9rem">
+    <label for="live_url">Or send them this page</label>
+    <input id="live_url" class="ab-code" type="text" readonly value="{{ t.live_url }}">
+  </div>
+  <div class="ab-field">
+    <label for="json_url">Data address (JSON, for their own tools)</label>
+    <input id="json_url" class="ab-code" type="text" readonly value="{{ t.json_url }}">
+  </div>
+</section>
+{% endif %}
+
+</div>
+{% endblock %}

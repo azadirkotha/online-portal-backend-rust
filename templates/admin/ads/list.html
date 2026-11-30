@@ -1,10 +1,15 @@
 {% extends "admin/base.html" %}
 {% block title %}Ads{% endblock %}
+{% block head %}
+  <link rel="stylesheet" href="/static/ads.css">
+{% endblock %}
 {% block content %}
+<div class="ads-page">
+
 <div class="page-head">
   <div>
     <h1>Ads</h1>
-    <p class="subtitle">Banners and boxes shown on the public site. Each ad is booked into the places you choose and can run for a set period.</p>
+    <p class="subtitle">Banners, boxes and popups shown on the public site. Each ad is booked into the places you choose, can run for a set period and is billed to a client.</p>
   </div>
   {% if can_write %}
   <a class="btn" href="/ads/new">
@@ -19,10 +24,42 @@
   <a href="/ads/placements">Placements</a>
 </nav>
 
+<form method="get" action="/ads" class="ads-filters" role="search">
+  <div class="ads-field">
+    <label for="q">Search</label>
+    <input id="q" type="search" name="q" value="{{ filter.q }}" maxlength="100" placeholder="Ad, client or company">
+  </div>
+  <div class="ads-field">
+    <label for="status">Status</label>
+    <select id="status" name="status">
+      <option value="">All</option>
+      {% for o in status_opts %}<option value="{{ o.value }}" {% if o.selected %}selected{% endif %}>{{ o.label }}</option>{% endfor %}
+    </select>
+  </div>
+  <div class="ads-field">
+    <label for="pay">Payment</label>
+    <select id="pay" name="pay">
+      <option value="">All</option>
+      {% for o in pay_opts %}<option value="{{ o.value }}" {% if o.selected %}selected{% endif %}>{{ o.label }}</option>{% endfor %}
+    </select>
+  </div>
+  <div class="ads-filters-actions">
+    <button type="submit" class="btn">Filter</button>
+    {% if filtered %}<a class="btn btn-secondary" href="/ads">Clear</a>{% endif %}
+  </div>
+</form>
+
+<dl class="ads-summary">
+  <div><dt>{% if filtered %}Matching ads{% else %}Ads{% endif %}</dt><dd>{{ totals.total }}</dd></div>
+  <div><dt>Cost so far ({{ currency }})</dt><dd>{{ totals.cost }}</dd></div>
+  <div><dt>Paid ({{ currency }})</dt><dd>{{ totals.paid }}</dd></div>
+  <div><dt>Still due ({{ currency }})</dt><dd>{{ totals.due }}</dd></div>
+</dl>
+
 <div class="card table-card">
   <table class="table">
     <thead>
-      <tr><th>Ad</th><th>Type</th><th>Placed in</th><th>Runs</th><th>Status</th><th class="num">Clicks / views</th><th><span class="sr-only">Actions</span></th></tr>
+      <tr><th>Ad</th><th>Placed in</th><th>Status</th><th class="num">Clicks / views</th><th class="num">Billing ({{ currency }})</th><th><span class="sr-only">Actions</span></th></tr>
     </thead>
     <tbody>
     {% for a in ads %}
@@ -30,18 +67,25 @@
         <td data-label="Ad">
           <span class="ad-cell">
             <img class="ad-thumb" src="{{ a.image }}" alt="" loading="lazy">
-            <span class="ad-cell-text"><strong>{{ a.title }}</strong>{% if a.has_link %}<small>{{ a.link }}</small>{% else %}<small>No link</small>{% endif %}</span>
+            <span class="ad-cell-text"><strong>{{ a.title }}</strong><small>{{ a.kind_label }}{% if a.has_link %} · {{ a.link }}{% else %} · No link{% endif %}</small></span>
           </span>
         </td>
-        <td data-label="Type">{{ a.kind_label }}</td>
+        <!-- <td data-label="Client">{% if a.has_client %}<strong>{{ a.client_main }}</strong>{% if !a.client_sub.is_empty() %}<small class="ads-sub">{{ a.client_sub }}</small>{% endif %}{% else %}<span class="muted">–</span>{% endif %}</td> -->
         <td data-label="Placed in">{% if a.placements.is_empty() %}<span class="muted">Nowhere yet</span>{% else %}{% for p in a.placements %}<span class="chip">{{ p }}</span>{% endfor %}{% endif %}</td>
-        <td data-label="Runs">{{ a.schedule }}</td>
+        <!-- <td data-label="Runs">{{ a.schedule }}</td> -->
         <td data-label="Status"><span class="badge {% if a.status == "live" %}ok{% else if a.status == "scheduled" %}info{% else if a.status == "expired" %}warn{% endif %}">{{ a.status_label }}</span></td>
         <td data-label="Clicks / views" class="num">{{ a.clicks }} / {{ a.impressions }}<small class="ctr">CTR {{ a.ctr }}</small></td>
+        <td data-label="Billing" class="num ads-money">
+          <strong>{{ a.cost }}</strong>
+          <small class="ads-sub">{{ a.billing_label }}</small>
+          <small class="ads-sub">Paid {{ a.paid }}{% if a.has_due %} · Due {{ a.due }}{% endif %}</small>
+          <span class="badge {% if a.pay_status == "paid" %}ok{% else if a.pay_status == "partial" %}info{% else if a.pay_status == "unpaid" %}warn{% endif %}">{{ a.pay_label }}</span>
+        </td>
         <td class="cell-actions">
+          <a class="btn btn-secondary btn-sm" href="/ads/{{ a.id }}">Billing</a>
           {% if can_write %}
           <a class="btn btn-secondary btn-sm" href="/ads/{{ a.id }}/edit">Edit</a>
-          <form method="post" action="/ads/{{ a.id }}/delete" class="inline" data-confirm="Delete the ad &quot;{{ a.title }}&quot;?">
+          <form method="post" action="/ads/{{ a.id }}/delete" class="inline" data-confirm="Delete the ad &quot;{{ a.title }}&quot; and its payment records?">
             <input type="hidden" name="csrf_token" value="{{ layout.csrf }}">
             <button type="submit" class="btn btn-danger btn-sm">Delete</button>
           </form>
@@ -51,6 +95,20 @@
     {% endfor %}
     </tbody>
   </table>
-  {% if ads.is_empty() %}<p class="empty">No ads yet.</p>{% endif %}
+  {% if ads.is_empty() %}<p class="empty">{% if filtered %}No ads match this filter.{% else %}No ads yet.{% endif %}</p>{% endif %}
+</div>
+
+{% if totals.total > 0 %}
+<p class="ads-count">Showing {{ first }}–{{ last }} of {{ totals.total }}</p>
+{% endif %}
+
+{% if pages > 1 %}
+<nav class="ads-pager" aria-label="Pages">
+  {% if let Some(h) = prev %}<a class="btn btn-secondary btn-sm" href="{{ h }}" rel="prev">&larr; Previous</a>{% else %}<span class="btn btn-secondary btn-sm" aria-disabled="true">&larr; Previous</span>{% endif %}
+  {% for p in pager %}{% if p.gap %}<span class="ads-pager-gap">&hellip;</span>{% else if p.current %}<span class="btn btn-sm" aria-current="page">{{ p.label }}</span>{% else %}<a class="btn btn-secondary btn-sm" href="{{ p.href }}">{{ p.label }}</a>{% endif %}{% endfor %}
+  {% if let Some(h) = next %}<a class="btn btn-secondary btn-sm" href="{{ h }}" rel="next">Next &rarr;</a>{% else %}<span class="btn btn-secondary btn-sm" aria-disabled="true">Next &rarr;</span>{% endif %}
+</nav>
+{% endif %}
+
 </div>
 {% endblock %}

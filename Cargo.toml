@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 axum = { version = "0.7", features = ["multipart"] }
 axum-extra = { version = "0.9", features = ["form"] }
 tokio = { version = "1", features = ["full"] }
@@ -23,3 +24,4 @@ ammonia = "4"
 
 moka = { version = "0.12", features = ["future"] }
 bytes = "1"
+rustybuzz = "0.20"
