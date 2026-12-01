@@ -17,3 +17,4 @@ pub mod breaking_news;
 pub mod public_comments;
 pub mod ad;
 pub mod ad_billing;
+pub mod public_video;

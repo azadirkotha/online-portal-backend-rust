@@ -7,6 +7,7 @@
     <h1>{{ a.title }}</h1>
     <p class="subtitle">
       <span class="badge {% if a.status == "published" %}ok{% else if a.status == "pending" %}info{% else if a.status == "changes_requested" %}warn{% endif %}">{{ status_label }}</span>
+      {% if a.media_type == "video" %}<span class="badge info">Video</span>{% endif %}
       &nbsp;By {{ a.author_name }} &middot; updated {{ a.updated_at }}{% if let Some(p) = a.published_at %} &middot; published {{ p }}{% endif %}
     </p>
   </div>
@@ -34,7 +35,9 @@
 <div class="article-grid">
   <div class="article-main">
     <article class="card preview">
-      {% if !a.featured_image.is_empty() %}
+      {% if a.media_type == "video" && !a.video_path.is_empty() %}
+      <video class="preview-video" controls preload="metadata" style="width:100%" {% if !a.featured_image.is_empty() %}poster="{{ a.featured_image }}"{% endif %} src="{{ a.video_path }}"></video>
+      {% else if !a.featured_image.is_empty() %}
       <figure class="lead-figure">
         <img src="{{ a.featured_image }}" alt="">
         {% if !a.featured_image_caption.is_empty() %}<figcaption>{{ a.featured_image_caption }}</figcaption>{% endif %}
@@ -50,6 +53,7 @@
     <div class="card side-card">
       <h2>Details</h2>
       <dl class="meta">
+        <dt>Format</dt><dd>{% if a.media_type == "video" %}Video{% else %}Article{% endif %}</dd>
         <dt>Type</dt><dd class="cap">{{ a.kind }}</dd>
         <dt>Source</dt><dd>{% if a.news_source.is_empty() %}<span class="muted">Not set</span>{% else %}{{ a.news_source }}{% endif %}</dd>
         <dt>Categories</dt><dd>{% if categories.is_empty() %}<span class="muted">None</span>{% else %}{% for c in categories %}<span class="chip">{{ c }}</span>{% endfor %}{% endif %}</dd>

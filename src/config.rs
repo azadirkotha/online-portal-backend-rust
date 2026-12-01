@@ -21,6 +21,8 @@ pub struct AppConfig {
     pub cookie_secure: bool,
     /// Where uploaded images are stored on disk (served at /uploads).
     pub upload_dir: String,
+    /// Largest accepted video upload, in bytes (env VIDEO_MAX_MB, default 300).
+    pub max_video_bytes: u64,
     /// Origin of the public API, used to turn /uploads/... into absolute URLs in API responses.
     pub public_base_url: String,
     /// Route of a category page on the Vue site; `{slug}` is replaced.
@@ -55,6 +57,13 @@ impl AppConfig {
             .unwrap_or(false);
 
         let upload_dir = env::var("UPLOAD_DIR").unwrap_or_else(|_| "uploads".to_string());
+        let max_video_bytes = env::var("VIDEO_MAX_MB")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(300)
+            .max(1)
+            * 1024
+            * 1024;
         let public_base_url = env::var("PUBLIC_BASE_URL")
             .unwrap_or_else(|_| format!("http://{server_port}"))
             .trim_end_matches('/')
@@ -109,6 +118,7 @@ impl AppConfig {
             frontend_origin,
             cookie_secure,
             upload_dir,
+            max_video_bytes,
             public_base_url,
             menu_category_url,
             menu_sub_category_url,

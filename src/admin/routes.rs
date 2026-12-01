@@ -45,12 +45,15 @@ use crate::state::AppState;
 
 // Scripts only from this origin. 'unsafe-inline' is allowed for STYLES only,
 // because the rich-text editor and saved article HTML use inline style attributes.
+// (<video> from our own /uploads is covered by default-src 'self'.)
 const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
 img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self' blob:; \
 object-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
 
 pub fn create_routes(state: AppState) -> Router {
     let upload_dir = state.config.upload_dir.clone();
+    // Request limit for one video upload: the allowed video size plus 1 MB for the multipart envelope.
+    let video_body_limit = state.config.max_video_bytes as usize + 1024 * 1024;
 
     // Load the site name and logo from settings.
     // Used by the sidebar and sign-in page.
@@ -124,7 +127,7 @@ pub fn create_routes(state: AppState) -> Router {
         .route("/tags/:id/delete", post(tags::delete))
 
         // --------------------------------------------------
-        // Articles and review workflow
+        // Articles (and videos) and review workflow
         // --------------------------------------------------
         .route(
             "/articles",
@@ -157,6 +160,17 @@ pub fn create_routes(state: AppState) -> Router {
             "/media/upload",
             post(uploads::upload_image)
                 .layer(DefaultBodyLimit::max(6 * 1024 * 1024)),
+        )
+
+        // --------------------------------------------------
+        // Video uploads
+        // Request limit: VIDEO_MAX_MB (+1 MB envelope).
+        // The handler streams to disk and enforces the same size.
+        // --------------------------------------------------
+        .route(
+            "/media/upload-video",
+            post(uploads::upload_video)
+                .layer(DefaultBodyLimit::max(video_body_limit)),
         )
 
         // --------------------------------------------------
@@ -360,7 +374,7 @@ pub fn create_routes(state: AppState) -> Router {
             ServeDir::new("static/admin"),
         )
 
-        // Uploaded images and files
+        // Uploaded images, videos and files
         .nest_service(
             "/uploads",
             ServeDir::new(upload_dir),

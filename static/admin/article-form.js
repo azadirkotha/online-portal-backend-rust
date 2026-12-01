@@ -45,6 +45,72 @@
     fileInput.value = '';
   });
 
+  // ---- content type + video upload ----
+  // (kept above the TinyMCE section: it must work even if the rich-text editor fails to load)
+  const mediaSel = document.getElementById('media-type');
+  const videoField = document.getElementById('video-field');
+  const vPick = document.getElementById('video-pick');
+  const vRemove = document.getElementById('video-remove');
+  const vFile = document.getElementById('video-file');
+  const vPath = document.getElementById('video-path');
+  const vPreview = document.getElementById('video-preview');
+  const vBar = document.getElementById('video-progress');
+  const vStatus = document.getElementById('video-status');
+
+  // XMLHttpRequest instead of fetch: it reports upload progress.
+  function uploadVideo(file, onProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/media/upload-video');
+      xhr.setRequestHeader('X-CSRF-Token', csrf);
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100));
+      };
+      xhr.onload = () => {
+        let d = {};
+        try { d = JSON.parse(xhr.responseText); } catch (_) { /* not json (e.g. a proxy error page) */ }
+        if (xhr.status >= 200 && xhr.status < 300 && d.location) resolve(d.location);
+        else if (xhr.status === 413) reject(new Error(d.error || 'The video is too large for the server.'));
+        else reject(new Error(d.error || 'Upload failed (' + xhr.status + ')'));
+      };
+      xhr.onerror = () => reject(new Error('Network error during upload.'));
+      xhr.onabort = () => reject(new Error('Upload cancelled.'));
+      const body = new FormData();
+      body.append('file', file, file.name || 'video');
+      xhr.send(body);
+    });
+  }
+
+  const showVideo = (url) => {
+    vPath.value = url || '';
+    if (url) { vPreview.src = url; vPreview.hidden = false; vRemove.hidden = false; }
+    else { vPreview.removeAttribute('src'); vPreview.hidden = true; vRemove.hidden = true; }
+  };
+
+  if (mediaSel && videoField) {
+    mediaSel.addEventListener('change', () => { videoField.hidden = mediaSel.value !== 'video'; });
+  }
+  if (vPick) vPick.addEventListener('click', () => vFile.click());
+  if (vRemove) vRemove.addEventListener('click', () => { showVideo(''); vStatus.textContent = ''; });
+  if (vFile) vFile.addEventListener('change', async () => {
+    const f = vFile.files[0];
+    if (!f) return;
+    const buttons = form.querySelectorAll('button[type=submit]');
+    buttons.forEach((b) => { b.disabled = true; }); // do not allow saving in the middle of an upload
+    vBar.hidden = false;
+    vBar.value = 0;
+    vStatus.textContent = 'Uploading…';
+    try {
+      showVideo(await uploadVideo(f, (p) => { vBar.value = p; vStatus.textContent = 'Uploading… ' + p + '%'; }));
+      vStatus.textContent = 'Uploaded.';
+    } catch (e) {
+      vStatus.textContent = e.message;
+    }
+    buttons.forEach((b) => { b.disabled = false; });
+    vBar.hidden = true;
+    vFile.value = '';
+  });
+
   // ---- sub categories only show for ticked categories ----
   const catBoxes = [...form.querySelectorAll('input[data-category]')];
   const groups = [...form.querySelectorAll('.sub-group')];

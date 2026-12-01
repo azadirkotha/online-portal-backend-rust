@@ -12,6 +12,7 @@ use tower_sessions::Session;
 
 use super::auth::CsrfOnly;
 use super::common::is_fk_violation;
+use super::uploads;
 use crate::admin::csrf;
 use crate::admin::helpers::{build_layout, flash, forbidden, internal_error, not_found, render};
 use crate::admin::middleware::CurrentAdmin;
@@ -118,6 +119,8 @@ struct ListTemplate {
     // filters
     q: String,
     kind_opts: Vec<KindOption>,
+    /// "", "article" or "video"
+    media: String,
     authors: Vec<AuthorOption>,
     date_from: String,
     date_to: String,
@@ -195,6 +198,10 @@ pub struct ArticleForm {
     #[serde(default)]
     kind: String,
     #[serde(default)]
+    media_type: String, // article | video
+    #[serde(default)]
+    video_path: String, // set by the video upload, e.g. /uploads/videos/2026/12/x.mp4
+    #[serde(default)]
     featured_image: String,
     #[serde(default)]
     featured_image_caption: String,
@@ -228,6 +235,9 @@ impl ArticleForm {
         // single line, runs of whitespace collapsed
         let news_source = self.news_source.split_whitespace().collect::<Vec<_>>().join(" ");
 
+        let media_type = article::normalize_media(&self.media_type);
+        let video_path = self.video_path.trim().to_string();
+
         let error = if title.is_empty() || title.chars().count() > 255 {
             Some("A title is required (max 255 characters).")
         } else if news_source.is_empty() || news_source.chars().count() > 150 {
@@ -238,6 +248,8 @@ impl ArticleForm {
             Some("The featured image must be uploaded through the editor.")
         } else if caption.chars().count() > 500 {
             Some("The photo caption is too long (max 500 characters).")
+        } else if media_type == "video" && !video_path.is_empty() && !uploads::valid_video_path(&video_path) {
+            Some("The video must be uploaded through the editor.")
         } else if body.len() > 1_500_000 {
             Some("The article body is too large.")
         } else {
@@ -249,6 +261,10 @@ impl ArticleForm {
             summary,
             body,
             kind: article::normalize_kind(&self.kind).to_string(),
+            media_type: media_type.to_string(),
+            video_path,
+            video_mime: String::new(),
+            video_size: 0,
             featured_image,
             featured_image_caption: caption,
             news_source,
@@ -261,13 +277,49 @@ impl ArticleForm {
 }
 
 /// Extra rules for submitting / publishing (drafts may be incomplete).
-fn incomplete(category_count: usize, body: &str) -> Option<&'static str> {
+/// A video needs its file; its story text is optional.
+fn incomplete(category_count: usize, media_type: &str, video_path: &str, body: &str) -> Option<&'static str> {
     if category_count == 0 {
         Some("Select at least one category before submitting or publishing.")
+    } else if media_type == "video" {
+        if video_path.is_empty() {
+            Some("Upload a video before submitting or publishing.")
+        } else {
+            None
+        }
     } else if sanitize::plain_text(body).trim().is_empty() && !body.contains("<img") {
         Some("The article body is empty.")
     } else {
         None
+    }
+}
+
+/// Checks the uploaded video exists on disk and records its type and size.
+/// A stale video path on a written article is dropped.
+async fn attach_video(state: &AppState, input: &mut ArticleInput) -> Option<&'static str> {
+    if input.media_type != "video" || input.video_path.is_empty() {
+        input.video_path.clear();
+        input.video_mime.clear();
+        input.video_size = 0;
+        return None;
+    }
+    match uploads::probe(&state.config.upload_dir, &input.video_path).await {
+        Some((size, mime)) => {
+            input.video_size = size;
+            input.video_mime = mime.to_string();
+            None
+        }
+        None => Some("The uploaded video file was not found. Please upload it again."),
+    }
+}
+
+/// Deletes a video file from disk once no article points at it any more.
+async fn drop_video_file(state: &AppState, path: &str) {
+    if path.is_empty() {
+        return;
+    }
+    if let Ok(false) = article::video_in_use(&state.db_pool, path).await {
+        uploads::remove_video(&state.config.upload_dir, path).await;
     }
 }
 
@@ -375,6 +427,7 @@ pub struct ListQuery {
     per_page: Option<i64>,
     q: Option<String>,
     kind: Option<String>,
+    media: Option<String>, // article | video | "" (all)
     author: Option<String>, // text on purpose: the form sends "" for "all authors"
     from: Option<String>,
     to: Option<String>,
@@ -414,15 +467,28 @@ pub async fn list(
         .filter(|k| KINDS.iter().any(|(v, _)| v == k))
         .unwrap_or("")
         .to_string();
+    let media: String = q
+        .media
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| article::MEDIA_TYPES.contains(m))
+        .unwrap_or("")
+        .to_string();
     let author_pick: Option<i32> =
         if reviewer { q.author.as_deref().and_then(|s| s.trim().parse::<i32>().ok()) } else { None };
     let date_from = valid_date(q.from.as_deref());
     let date_to = valid_date(q.to.as_deref());
-    let filtered = !q_text.is_empty() || !kind.is_empty() || author_pick.is_some() || !date_from.is_empty() || !date_to.is_empty();
+    let filtered = !q_text.is_empty()
+        || !kind.is_empty()
+        || !media.is_empty()
+        || author_pick.is_some()
+        || !date_from.is_empty()
+        || !date_to.is_empty();
     let extra = format!(
-        "&q={}&kind={}&author={}&from={}&to={}",
+        "&q={}&kind={}&media={}&author={}&from={}&to={}",
         enc(&q_text),
         kind,
+        media,
         author_pick.map(|a| a.to_string()).unwrap_or_default(),
         date_from,
         date_to
@@ -433,6 +499,7 @@ pub async fn list(
         status: (status != "all").then(|| status.to_string()),
         q: (!q_text.is_empty()).then(|| q_text.clone()),
         kind: (!kind.is_empty()).then(|| kind.clone()),
+        media_type: (!media.is_empty()).then(|| media.clone()),
         from: (!date_from.is_empty()).then(|| date_from.clone()),
         to: (!date_to.is_empty()).then(|| date_to.clone()),
         page,
@@ -485,6 +552,7 @@ pub async fn list(
         status: status.to_string(),
         q: q_text,
         kind_opts,
+        media,
         authors,
         date_from,
         date_to,
@@ -512,7 +580,7 @@ pub async fn new_form(
     if !can_write(&admin) {
         return forbidden();
     }
-    let values = ArticleInput { kind: "news".into(), ..Default::default() };
+    let values = ArticleInput { kind: "news".into(), media_type: "article".into(), ..Default::default() };
     form_page(&state.db_pool, &session, &admin, None, "draft", "", values, None).await
 }
 
@@ -536,10 +604,13 @@ pub async fn create(
     }
     let Some(transition) = transition_for(&f.action, is_reviewer(&admin), admin.id) else { return forbidden() };
 
-    let (input, error) = f.parse();
-    let error = error.or_else(|| {
-        if transition != Transition::Keep { incomplete(input.category_ids.len(), &input.body) } else { None }
-    });
+    let (mut input, mut error) = f.parse();
+    if error.is_none() && transition != Transition::Keep {
+        error = incomplete(input.category_ids.len(), &input.media_type, &input.video_path, &input.body);
+    }
+    if error.is_none() {
+        error = attach_video(&state, &mut input).await;
+    }
     if let Some(msg) = error {
         return form_page(&state.db_pool, &session, &admin, None, "draft", "", input, Some(msg.into())).await;
     }
@@ -596,6 +667,10 @@ pub async fn edit_form(
         summary: art.summary.clone(),
         body: art.body.clone(),
         kind: art.kind.clone(),
+        media_type: art.media_type.clone(),
+        video_path: art.video_path.clone(),
+        video_mime: String::new(),
+        video_size: 0,
         featured_image: art.featured_image.clone(),
         featured_image_caption: art.featured_image_caption.clone(),
         news_source: art.news_source.clone(),
@@ -628,29 +703,38 @@ pub async fn update(
     }
     let Some(transition) = transition_for(&f.action, is_reviewer(&admin), admin.id) else { return forbidden() };
 
-    let (input, error) = f.parse();
-    let error = error.or_else(|| {
-        if transition != Transition::Keep { incomplete(input.category_ids.len(), &input.body) } else { None }
-    });
+    let (mut input, mut error) = f.parse();
+    if error.is_none() && transition != Transition::Keep {
+        error = incomplete(input.category_ids.len(), &input.media_type, &input.video_path, &input.body);
+    }
+    if error.is_none() {
+        error = attach_video(&state, &mut input).await;
+    }
     if let Some(msg) = error {
         return form_page(&state.db_pool, &session, &admin, Some(id), &art.status, &art.review_note, input, Some(msg.into())).await;
     }
 
     match article::update(&state.db_pool, id, &input, transition).await {
-        Ok(()) => match transition {
-            Transition::Keep => {
-                flash(&session, "Saved.").await;
-                Redirect::to(&format!("/articles/{id}/edit")).into_response()
+        Ok(()) => {
+            // the video was replaced or removed: the old file is no longer needed
+            if art.video_path != input.video_path {
+                drop_video_file(&state, &art.video_path).await;
             }
-            Transition::Submit => {
-                flash(&session, "Submitted for review.").await;
-                Redirect::to("/articles").into_response()
+            match transition {
+                Transition::Keep => {
+                    flash(&session, "Saved.").await;
+                    Redirect::to(&format!("/articles/{id}/edit")).into_response()
+                }
+                Transition::Submit => {
+                    flash(&session, "Submitted for review.").await;
+                    Redirect::to("/articles").into_response()
+                }
+                Transition::Publish(_) => {
+                    flash(&session, "Article published.").await;
+                    to_show(id)
+                }
             }
-            Transition::Publish(_) => {
-                flash(&session, "Article published.").await;
-                to_show(id)
-            }
-        },
+        }
         Err(e) if is_fk_violation(&e) => {
             let msg = "One of the selected categories, sub categories or tags no longer exists.";
             form_page(&state.db_pool, &session, &admin, Some(id), &art.status, &art.review_note, input, Some(msg.into())).await
@@ -723,7 +807,7 @@ pub async fn submit(
         Ok(s) => s,
         Err(e) => return internal_error(e),
     };
-    if let Some(msg) = incomplete(linked.0.len(), &art.body) {
+    if let Some(msg) = incomplete(linked.0.len(), &art.media_type, &art.video_path, &art.body) {
         flash(&session, msg).await;
         return to_show(id);
     }
@@ -753,7 +837,7 @@ pub async fn publish(
         Ok(s) => s,
         Err(e) => return internal_error(e),
     };
-    if let Some(msg) = incomplete(linked.0.len(), &art.body) {
+    if let Some(msg) = incomplete(linked.0.len(), &art.media_type, &art.video_path, &art.body) {
         flash(&session, msg).await;
         return to_show(id);
     }
@@ -837,6 +921,8 @@ pub async fn delete(
     }
     match article::delete(&state.db_pool, id).await {
         Ok(_) => {
+            // the article_videos row is gone (cascade); remove the file too
+            drop_video_file(&state, &art.video_path).await;
             flash(&session, "Article deleted.").await;
             Redirect::to("/articles").into_response()
         }

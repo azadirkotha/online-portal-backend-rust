@@ -7,7 +7,10 @@ use axum::{
 };
 
 use tower_http::{
-    compression::CompressionLayer,
+    compression::{
+        predicate::{DefaultPredicate, NotForContentType, Predicate},
+        CompressionLayer,
+    },
     services::ServeDir,
     set_header::{SetResponseHeader, SetResponseHeaderLayer},
 };
@@ -21,9 +24,11 @@ pub fn create_routes(state: AppState) -> Router {
     let upload_dir = state.config.upload_dir.clone();
 
     // --------------------------------------------------
-    // Uploaded images
+    // Uploaded images and videos
     // Random filenames are never overwritten, so browsers
     // and CDNs may cache them for one year.
+    // ServeDir answers HTTP range requests, which video
+    // players need for seeking.
     // --------------------------------------------------
     let uploads = SetResponseHeader::if_not_present(
         ServeDir::new(upload_dir),
@@ -153,6 +158,30 @@ pub fn create_routes(state: AppState) -> Router {
         .route(
             "/tags/:slug/articles",
             get(controllers::articles::tag_articles),
+        )
+
+        // --------------------------------------------------
+        // Video news (video articles only)
+        //   /videos                 newest videos (home carousel)
+        //   /videos/by-category     video page: every category with its newest videos
+        //   /categories/:slug/videos  category page carousel / "see more"
+        //   /tags/:slug/videos        tag page carousel
+        // --------------------------------------------------
+        .route(
+            "/videos",
+            get(controllers::videos::all),
+        )
+        .route(
+            "/videos/by-category",
+            get(controllers::videos::by_category),
+        )
+        .route(
+            "/categories/:slug/videos",
+            get(controllers::videos::category_videos),
+        )
+        .route(
+            "/tags/:slug/videos",
+            get(controllers::videos::tag_videos),
         )
 
         // --------------------------------------------------
@@ -317,11 +346,17 @@ pub fn create_routes(state: AppState) -> Router {
         // API
         .nest("/api", api)
 
-        // Uploaded images and files
+        // Uploaded images, videos and files
         .nest_service("/uploads", uploads)
 
-        // Compress JSON responses using supported encodings.
-        .layer(CompressionLayer::new())
+        // Compress JSON/HTML responses using supported encodings.
+        // Video is already compressed, and compressing it would break
+        // Content-Length / range handling, so it is skipped.
+        .layer(
+            CompressionLayer::new().compress_when(
+                DefaultPredicate::new().and(NotForContentType::new("video/")),
+            ),
+        )
 
         // Security header
         .layer(

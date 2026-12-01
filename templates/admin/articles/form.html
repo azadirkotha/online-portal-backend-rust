@@ -34,6 +34,20 @@
           <label for="summary">Summary <span class="muted">(optional, shown on cards)</span></label>
           <textarea id="summary" name="summary" rows="2" maxlength="500">{{ values.summary }}</textarea>
         </div>
+
+        <div class="field" id="video-field" {% if values.media_type != "video" %}hidden{% endif %}>
+          <label>Video file</label>
+          <input type="hidden" name="video_path" id="video-path" value="{{ values.video_path }}">
+          <video id="video-preview" controls preload="metadata" style="max-width:100%;max-height:360px" {% if values.video_path.is_empty() %}hidden{% else %}src="{{ values.video_path }}"{% endif %}></video>
+          <input type="file" id="video-file" accept="video/mp4,video/webm" hidden>
+          <div class="actions wrap">
+            <button type="button" class="btn btn-secondary btn-sm" id="video-pick">Choose video</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="video-remove" {% if values.video_path.is_empty() %}hidden{% endif %}>Remove</button>
+          </div>
+          <progress id="video-progress" max="100" value="0" hidden></progress>
+          <p class="hint" id="video-status" role="status">MP4 (H.264 video + AAC audio) or WebM. The story text below is optional for a video.</p>
+        </div>
+
         <div class="field">
           <label for="body">Story</label>
           <textarea id="body" name="body" rows="18">{{ values.body }}</textarea>
@@ -52,6 +66,14 @@
           {% if is_reviewer %}<button type="submit" name="action" value="publish" class="btn">{% if status == "published" %}Save &amp; keep published{% else %}Publish now{% endif %}</button>{% endif %}
         </div>
         {% if !is_reviewer %}<p class="muted small">A sub editor reviews your story before it goes live.</p>{% endif %}
+      </div>
+
+      <div class="card side-card">
+        <h2>Content type</h2>
+        <select name="media_type" id="media-type" aria-label="Content type">
+          <option value="article" {% if values.media_type != "video" %}selected{% endif %}>Article</option>
+          <option value="video" {% if values.media_type == "video" %}selected{% endif %}>Video</option>
+        </select>
       </div>
 
       <div class="card side-card">
@@ -77,6 +99,7 @@
           <label for="featured_image_caption">Photo caption / credit</label>
           <input id="featured_image_caption" type="text" name="featured_image_caption" maxlength="500" value="{{ values.featured_image_caption }}">
         </div>
+        <p class="hint">For a video this photo is the poster shown on cards and before playback.</p>
       </div>
 
       <div class="card side-card">

@@ -15,6 +15,13 @@ pub fn normalize_kind(k: &str) -> &'static str {
     KINDS.iter().map(|(v, _)| *v).find(|v| *v == k).unwrap_or("news")
 }
 
+/// How the story is presented: a written article or a video news item.
+pub const MEDIA_TYPES: [&str; 2] = ["article", "video"];
+
+pub fn normalize_media(m: &str) -> &'static str {
+    if m == "video" { "video" } else { "article" }
+}
+
 pub fn status_label(s: &str) -> &'static str {
     match s {
         "draft" => "Draft",
@@ -32,6 +39,13 @@ pub struct ArticleInput {
     pub summary: String,
     pub body: String,
     pub kind: String,
+    /// article | video
+    pub media_type: String,
+    /// /uploads/videos/... (only for media_type = video)
+    pub video_path: String,
+    /// filled in by the handler after the file is checked on disk
+    pub video_mime: String,
+    pub video_size: i64,
     pub featured_image: String,
     pub featured_image_caption: String,
     pub news_source: String,
@@ -54,6 +68,7 @@ pub struct ArticleRow {
     pub title: String,
     pub status: String,
     pub kind: String,
+    pub media_type: String,
     pub author_name: String,
     pub updated_at: String,
 }
@@ -71,6 +86,8 @@ pub struct ArticleFull {
     pub summary: String,
     pub body: String,
     pub kind: String,
+    pub media_type: String,
+    pub video_path: String,
     pub featured_image: String,
     pub featured_image_caption: String,
     pub news_source: String,
@@ -89,6 +106,8 @@ pub struct ListFilter {
     pub q: Option<String>,
     /// news type: news | opinion | editorial
     pub kind: Option<String>,
+    /// format: article | video
+    pub media_type: Option<String>,
     /// last-updated date range, both ends inclusive, as YYYY-MM-DD
     pub from: Option<String>,
     pub to: Option<String>,
@@ -122,6 +141,9 @@ fn push_filters(qb: &mut QueryBuilder<'_, MySql>, f: &ListFilter) {
     if let Some(k) = &f.kind {
         qb.push(" AND a.kind = ").push_bind(k.clone());
     }
+    if let Some(m) = &f.media_type {
+        qb.push(" AND a.media_type = ").push_bind(m.clone());
+    }
     if let Some(d) = &f.from {
         qb.push(" AND a.updated_at >= ").push_bind(d.clone());
     }
@@ -142,7 +164,7 @@ pub async fn authors(pool: &MySqlPool) -> Result<Vec<(i32, String)>, sqlx::Error
 
 pub async fn list(pool: &MySqlPool, f: &ListFilter) -> Result<(Vec<ArticleRow>, i64), sqlx::Error> {
     let mut qb = QueryBuilder::<MySql>::new(
-        "SELECT a.id, a.title, a.status, a.kind, u.name AS author_name,
+        "SELECT a.id, a.title, a.status, a.kind, a.media_type, u.name AS author_name,
                 DATE_FORMAT(a.updated_at, '%Y-%m-%d %H:%i') AS updated_at
            FROM articles a JOIN users u ON u.id = a.author_id WHERE 1 = 1",
     );
@@ -170,12 +192,17 @@ pub async fn status_counts(pool: &MySqlPool, author: Option<i32>) -> Result<Vec<
 
 pub async fn find(pool: &MySqlPool, id: i32) -> Result<Option<ArticleFull>, sqlx::Error> {
     sqlx::query_as::<_, ArticleFull>(
-        "SELECT a.id, a.title, a.summary, a.body, a.kind, a.featured_image, a.featured_image_caption,
+        "SELECT a.id, a.title, a.summary, a.body, a.kind, a.media_type,
+                COALESCE(v.file_path, '') AS video_path,
+                a.featured_image, a.featured_image_caption,
                 COALESCE(a.news_source, '') AS news_source,
                 a.status, a.review_note, a.author_id, u.name AS author_name,
                 DATE_FORMAT(a.updated_at, '%Y-%m-%d %H:%i') AS updated_at,
                 DATE_FORMAT(a.published_at, '%Y-%m-%d %H:%i') AS published_at
-           FROM articles a JOIN users u ON u.id = a.author_id WHERE a.id = ?",
+           FROM articles a
+           JOIN users u ON u.id = a.author_id
+           LEFT JOIN article_videos v ON v.article_id = a.id
+          WHERE a.id = ?",
     )
     .bind(id)
     .fetch_optional(pool)
@@ -218,6 +245,35 @@ async fn replace_links(tx: &mut Transaction<'_, MySql>, id: i32, input: &Article
     Ok(())
 }
 
+/// Keeps the one `article_videos` row in step with the article (none for written articles).
+async fn replace_video(tx: &mut Transaction<'_, MySql>, id: i32, input: &ArticleInput) -> Result<(), sqlx::Error> {
+    if input.media_type == "video" && !input.video_path.is_empty() {
+        sqlx::query(
+            "INSERT INTO article_videos (article_id, file_path, mime_type, size_bytes) VALUES (?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE file_path = VALUES(file_path), mime_type = VALUES(mime_type),
+                                     size_bytes = VALUES(size_bytes)",
+        )
+        .bind(id)
+        .bind(&input.video_path)
+        .bind(&input.video_mime)
+        .bind(input.video_size)
+        .execute(&mut **tx)
+        .await?;
+    } else {
+        sqlx::query("DELETE FROM article_videos WHERE article_id = ?").bind(id).execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
+/// True while some article still points at this video file.
+pub async fn video_in_use(pool: &MySqlPool, path: &str) -> Result<bool, sqlx::Error> {
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM article_videos WHERE file_path = ?")
+        .bind(path)
+        .fetch_one(pool)
+        .await?;
+    Ok(n > 0)
+}
+
 async fn apply_transition(tx: &mut Transaction<'_, MySql>, id: i32, tr: Transition) -> Result<(), sqlx::Error> {
     match tr {
         Transition::Keep => {}
@@ -239,14 +295,15 @@ async fn apply_transition(tx: &mut Transaction<'_, MySql>, id: i32, tr: Transiti
 pub async fn create(pool: &MySqlPool, author_id: i32, input: &ArticleInput, tr: Transition) -> Result<i32, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let res = sqlx::query(
-        "INSERT INTO articles (title, slug, summary, body, kind, featured_image, featured_image_caption, news_source, author_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO articles (title, slug, summary, body, kind, media_type, featured_image, featured_image_caption, news_source, author_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&input.title)
     .bind(super::slug::slugify(&input.title).chars().take(200).collect::<String>())
     .bind(&input.summary)
     .bind(&input.body)
     .bind(&input.kind)
+    .bind(&input.media_type)
     .bind(&input.featured_image)
     .bind(&input.featured_image_caption)
     .bind(&input.news_source)
@@ -256,6 +313,7 @@ pub async fn create(pool: &MySqlPool, author_id: i32, input: &ArticleInput, tr: 
     let id = res.last_insert_id() as i32;
 
     replace_links(&mut tx, id, input).await?;
+    replace_video(&mut tx, id, input).await?;
     apply_transition(&mut tx, id, tr).await?;
     tx.commit().await?;
     Ok(id)
@@ -264,7 +322,7 @@ pub async fn create(pool: &MySqlPool, author_id: i32, input: &ArticleInput, tr: 
 pub async fn update(pool: &MySqlPool, id: i32, input: &ArticleInput, tr: Transition) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
     sqlx::query(
-        "UPDATE articles SET title = ?, slug = ?, summary = ?, body = ?, kind = ?,
+        "UPDATE articles SET title = ?, slug = ?, summary = ?, body = ?, kind = ?, media_type = ?,
                 featured_image = ?, featured_image_caption = ?, news_source = ? WHERE id = ?",
     )
     .bind(&input.title)
@@ -272,6 +330,7 @@ pub async fn update(pool: &MySqlPool, id: i32, input: &ArticleInput, tr: Transit
     .bind(&input.summary)
     .bind(&input.body)
     .bind(&input.kind)
+    .bind(&input.media_type)
     .bind(&input.featured_image)
     .bind(&input.featured_image_caption)
     .bind(&input.news_source)
@@ -280,6 +339,7 @@ pub async fn update(pool: &MySqlPool, id: i32, input: &ArticleInput, tr: Transit
     .await?;
 
     replace_links(&mut tx, id, input).await?;
+    replace_video(&mut tx, id, input).await?;
     apply_transition(&mut tx, id, tr).await?;
     tx.commit().await?;
     Ok(())

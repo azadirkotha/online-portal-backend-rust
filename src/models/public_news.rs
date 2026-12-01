@@ -47,6 +47,9 @@ pub struct Card {
     pub featured_image: String,
     pub featured_image_caption: String,
     pub kind: String,
+    /// "article" or "video" (the site can show a play badge for videos)
+    pub media_type: String,
+    pub view_count: i32,
     pub published_at: Option<String>,
 }
 
@@ -58,7 +61,7 @@ pub struct Ref {
     pub slug: String,
 }
 
-const CARD: &str = "a.id, a.title, a.slug, a.summary, a.featured_image, a.featured_image_caption, a.kind,
+const CARD: &str = "a.id, a.title, a.slug, a.summary, a.featured_image, a.featured_image_caption, a.kind, a.media_type, a.view_count,
                     DATE_FORMAT(a.published_at, '%Y-%m-%dT%H:%i:%s') AS published_at";
 
 // ---------- small query helpers ----------
@@ -226,6 +229,8 @@ pub struct HomePage {
     pub editorials: Vec<Card>,
     pub opinions: Vec<Card>,
     pub sections: Vec<HomeSection>,
+    /// newest videos for the front-page carousel
+    pub videos: Vec<super::public_video::VideoCard>,
 }
 
 pub async fn home(pool: &MySqlPool, base: &str) -> Result<HomePage, sqlx::Error> {
@@ -299,7 +304,10 @@ pub async fn home(pool: &MySqlPool, base: &str) -> Result<HomePage, sqlx::Error>
         sections.push(HomeSection { category: cat, lead: sec_lead, articles });
     }
 
-    Ok(HomePage { lead, center, left, popular, editorials, opinions, sections })
+    // 5. video carousel
+    let videos = super::public_video::all(pool, base, 1, super::public_video::DEFAULT_LIMIT).await?.items;
+
+    Ok(HomePage { lead, center, left, popular, editorials, opinions, sections, videos })
 }
 
 // ---------- category page ----------
@@ -431,6 +439,9 @@ struct DetailRow {
     summary: String,
     body: String,
     kind: String,
+    media_type: String,
+    video_path: String,
+    video_mime: String,
     featured_image: String,
     featured_image_caption: String,
     published_at: Option<String>,
@@ -450,6 +461,12 @@ pub struct ArticleDetail {
     pub summary: String,
     pub body: String,
     pub kind: String,
+    /// "article" or "video"
+    pub media_type: String,
+    /// absolute URL of the video file ("" for written articles)
+    pub video_url: String,
+    /// video/mp4 or video/webm ("" for written articles)
+    pub video_mime: String,
     pub featured_image: String,
     pub featured_image_caption: String,
     pub published_at: Option<String>,
@@ -472,6 +489,8 @@ pub struct RelatedArticle {
     pub id: i32,
     pub title: String,
     pub slug: String,
+    pub media_type: String,
+    pub view_count: i32,
     pub featured_image: String,
     pub published_at: String,
 }
@@ -494,12 +513,17 @@ pub async fn add_views(pool: &MySqlPool, counts: &HashMap<String, u32>) {
 
 pub async fn article(pool: &MySqlPool, base: &str, slug: &str) -> Result<Option<ArticleDetail>, sqlx::Error> {
     let row = sqlx::query_as::<_, DetailRow>(
-        "SELECT a.id, a.title, a.slug, a.summary, a.body, a.kind, a.featured_image, a.featured_image_caption,
+        "SELECT a.id, a.title, a.slug, a.summary, a.body, a.kind, a.media_type,
+                COALESCE(v.file_path, '') AS video_path,
+                COALESCE(v.mime_type, '') AS video_mime,
+                a.featured_image, a.featured_image_caption,
                 DATE_FORMAT(a.published_at, '%Y-%m-%dT%H:%i:%s') AS published_at,
                 u.name AS author, u.photo AS author_photo, u.designation AS author_designation, u.bio AS author_bio,
                 a.view_count,
                 COALESCE(a.news_source, '') AS news_source
-           FROM articles a JOIN users u ON u.id = a.author_id
+           FROM articles a
+           JOIN users u ON u.id = a.author_id
+           LEFT JOIN article_videos v ON v.article_id = a.id
           WHERE a.slug = ? AND a.status = 'published'",
     )
     .bind(slug)
@@ -516,7 +540,7 @@ pub async fn article(pool: &MySqlPool, base: &str, slug: &str) -> Result<Option<
 
     // Latest 5 published stories that share at least one category with this one
     let related = sqlx::query_as::<_, RelatedArticle>(
-        "SELECT a.id, a.title, a.slug, COALESCE(a.featured_image, '') AS featured_image,
+        "SELECT a.id, a.title, a.slug, a.media_type, a.view_count, COALESCE(a.featured_image, '') AS featured_image,
                 DATE_FORMAT(a.published_at, '%Y-%m-%dT%H:%i:%s') AS published_at
            FROM articles a
           WHERE a.status = 'published'
@@ -548,6 +572,9 @@ pub async fn article(pool: &MySqlPool, base: &str, slug: &str) -> Result<Option<
         summary: r.summary,
         body: r.body.replace("src=\"/uploads/", &format!("src=\"{base}/uploads/")),
         kind: r.kind,
+        media_type: r.media_type,
+        video_url: abs(r.video_path),
+        video_mime: r.video_mime,
         featured_image: abs(r.featured_image),
         featured_image_caption: r.featured_image_caption,
         published_at: r.published_at,
@@ -606,6 +633,8 @@ pub struct SearchItem {
     pub slug: String,
     pub summary: String,
     pub featured_image: String,
+    pub media_type: String,
+    pub view_count: i32,
     pub published_at: String,
     pub category_name: Option<String>,
 }
@@ -691,6 +720,7 @@ pub async fn search(
         "SELECT a.id, a.title, a.slug,
                 COALESCE(a.summary, '') AS summary,
                 COALESCE(a.featured_image, '') AS featured_image,
+                a.media_type, a.view_count,
                 DATE_FORMAT(a.published_at, '%Y-%m-%dT%H:%i:%s') AS published_at,
                 (SELECT c.name FROM article_categories x JOIN categories c ON c.id = x.category_id
                   WHERE x.article_id = a.id ORDER BY ",
