@@ -103,6 +103,19 @@ fn with_sub(qb: &mut QueryBuilder<'_, MySql>, category_id: i32, sub: &Option<Str
 
 const NEWEST: &str = " ORDER BY a.published_at DESC, a.id DESC";
 
+// The front page lead / center / left columns never show these stories.
+// They are kept out when the article kind is opinion / editorial, OR when the article is in a
+// category whose slug or name is literature / opinion / editorial.
+// They still appear in the right column tabs and in their own category sections.
+// If your category slugs are different (e.g. Bengali), add them to the IN (...) lists below.
+const FRONT_ONLY_NEWS: &str = " AND COALESCE(CAST(a.kind AS CHAR), '') NOT IN ('opinion', 'editorial')
+    AND NOT EXISTS (
+        SELECT 1 FROM article_categories lx JOIN categories lc ON lc.id = lx.category_id
+         WHERE lx.article_id = a.id
+           AND (LOWER(lc.slug) IN ('literature', 'opinion', 'editorial')
+                OR LOWER(lc.name) IN ('literature', 'opinion', 'editorial'))
+    )";
+
 fn absolute(base: &str, mut c: Card) -> Card {
     if c.featured_image.starts_with('/') {
         c.featured_image = format!("{base}{}", c.featured_image);
@@ -132,6 +145,15 @@ async fn cards_by_ids(pool: &MySqlPool, base: &str, ids: &[i32]) -> Result<Vec<C
 
 async fn latest(pool: &MySqlPool, base: &str, limit: i64, excl: &[i32]) -> Result<Vec<Card>, sqlx::Error> {
     let mut qb = select();
+    exclude(&mut qb, excl);
+    qb.push(NEWEST).push(" LIMIT ").push_bind(limit);
+    run(pool, qb, base).await
+}
+
+// Newest regular news only (no literature / opinion / editorial). Used to top up the front page columns.
+async fn latest_news(pool: &MySqlPool, base: &str, limit: i64, excl: &[i32]) -> Result<Vec<Card>, sqlx::Error> {
+    let mut qb = select();
+    qb.push(FRONT_ONLY_NEWS);
     exclude(&mut qb, excl);
     qb.push(NEWEST).push(" LIMIT ").push_bind(limit);
     run(pool, qb, base).await
@@ -234,13 +256,12 @@ pub struct HomePage {
 }
 
 pub async fn home(pool: &MySqlPool, base: &str) -> Result<HomePage, sqlx::Error> {
-    // 1. what the editors arranged
-    let slots: Vec<(String, i32)> = sqlx::query_as(
+    // 1. what the editors arranged (literature / opinion / editorial stories are skipped)
+    let slots_sql = format!(
         "SELECT s.zone, s.article_id FROM front_page_slots s JOIN articles a ON a.id = s.article_id
-          WHERE a.status = 'published' ORDER BY s.zone, s.position",
-    )
-    .fetch_all(pool)
-    .await?;
+          WHERE a.status = 'published'{FRONT_ONLY_NEWS} ORDER BY s.zone, s.position"
+    );
+    let slots: Vec<(String, i32)> = sqlx::query_as::<_, (String, i32)>(&slots_sql).fetch_all(pool).await?;
     let used: Vec<i32> = slots.iter().map(|s| s.1).collect();
     let mut by_id: HashMap<i32, Card> =
         cards_by_ids(pool, base, &used).await?.into_iter().map(|c| (c.id, c)).collect();
@@ -250,10 +271,10 @@ pub async fn home(pool: &MySqlPool, base: &str) -> Result<HomePage, sqlx::Error>
         .map(|z| slots.iter().filter(|s| s.0 == z.key).filter_map(|s| by_id.remove(&s.1)).take(z.capacity).collect())
         .collect();
 
-    // 2. empty slots are topped up with the newest articles so the page is never half empty
+    // 2. empty slots are topped up with the newest regular articles so the page is never half empty
     let missing: usize = ZONES.iter().zip(&zones).map(|(z, v)| z.capacity - v.len()).sum();
     if missing > 0 {
-        let mut extra = latest(pool, base, missing as i64, &used).await?.into_iter();
+        let mut extra = latest_news(pool, base, missing as i64, &used).await?.into_iter();
         for (z, v) in ZONES.iter().zip(zones.iter_mut()) {
             while v.len() < z.capacity {
                 match extra.next() {
@@ -283,9 +304,16 @@ pub async fn home(pool: &MySqlPool, base: &str) -> Result<HomePage, sqlx::Error>
     let editorials = latest_of_kind(pool, base, "editorial", 5).await?;
     let opinions = latest_of_kind(pool, base, "opinion", 5).await?;
 
-    // 4. category sections chosen by the editors (stories already shown above are left out)
+    // 4. category sections (stories already shown above are left out)
+    // CHANGED: literature / opinion / editorial categories always get a section (when active),
+    // even if "show_on_home" is off. Every other category still needs show_on_home = 1.
     let cats: Vec<Ref> = sqlx::query_as(
-        "SELECT id, name, slug FROM categories WHERE show_on_home = 1 AND is_active = 1 ORDER BY home_order, name",
+        "SELECT id, name, slug FROM categories
+          WHERE is_active = 1
+            AND (show_on_home = 1
+                 OR LOWER(slug) IN ('literature', 'opinion', 'editorial')
+                 OR LOWER(name) IN ('literature', 'opinion', 'editorial'))
+          ORDER BY home_order, name",
     )
     .fetch_all(pool)
     .await?;
