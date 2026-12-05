@@ -33,6 +33,8 @@ struct VerifyRow {
     photo: String,
     designation: String,
     journalist_number: String,
+    phone: String,
+    area: String,
     card_issue_date: String,
     card_expiry_date: String,
 }
@@ -44,6 +46,8 @@ pub struct VerifiedJournalist {
     pub photo: String,
     pub designation: String,
     pub journalist_number: String,
+    pub phone: String,
+    pub area: String,
     pub card_issue_date: String,
     pub card_expiry_date: String,
     /// "valid" or "expired"
@@ -58,6 +62,8 @@ pub async fn verify_journalist(pool: &MySqlPool, base: &str, number: &str) -> Re
                 COALESCE(u.photo, '') AS photo,
                 COALESCE(u.designation, '') AS designation,
                 COALESCE(u.journalist_number, '') AS journalist_number,
+                COALESCE(u.phone, '') AS phone,
+                COALESCE(u.bio, '') AS area,
                 COALESCE(DATE_FORMAT(u.card_issue_date, '%Y-%m-%d'), '') AS card_issue_date,
                 COALESCE(DATE_FORMAT(u.card_expiry_date, '%Y-%m-%d'), '') AS card_expiry_date
            FROM users u
@@ -83,6 +89,8 @@ pub async fn verify_journalist(pool: &MySqlPool, base: &str, number: &str) -> Re
             photo,
             designation: r.designation,
             journalist_number: r.journalist_number,
+            phone: r.phone,
+            area: r.area,
             card_issue_date: r.card_issue_date,
             card_expiry_date: r.card_expiry_date,
             status,
