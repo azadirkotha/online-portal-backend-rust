@@ -41,6 +41,8 @@ pub struct HeaderSite {
     /// optional picture of the portal name (used instead of the plain-text name)
     pub logo_wordmark: String,
     pub favicon: String,
+    pub contact_phone: String,
+    pub contact_email: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -109,6 +111,8 @@ pub async fn header(pool: &MySqlPool, base: &str, urls: &Urls<'_>, date: Option<
             logo: get("logo"),
             logo_wordmark: get("logo_wordmark"),
             favicon: get("favicon"),
+            contact_phone: get("contact_phone"),
+            contact_email: get("contact_email"),
         },
         menu: menu_items,
         categories,
