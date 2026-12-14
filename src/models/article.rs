@@ -22,6 +22,74 @@ pub fn normalize_media(m: &str) -> &'static str {
     if m == "video" { "video" } else { "article" }
 }
 
+/// Where a video comes from: a file uploaded to this server, or a YouTube link.
+pub fn normalize_video_source(s: &str) -> &'static str {
+    if s == "youtube" { "youtube" } else { "upload" }
+}
+
+fn valid_yt_id(id: &str) -> bool {
+    id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// The `src` value of the first `<iframe ...>` in pasted embed code.
+fn iframe_src(html: &str) -> Option<&str> {
+    let lower = html.to_ascii_lowercase(); // same byte offsets as `html`
+    let start = lower.find("<iframe")?;
+    let end = lower[start..].find('>').map(|i| start + i).unwrap_or(html.len());
+    let tag = &html[start..end];
+    let tag_l = &lower[start..end];
+    let mut from = 0;
+    while let Some(i) = tag_l[from..].find("src") {
+        let at = from + i;
+        from = at + 3;
+        if at == 0 || !tag_l.as_bytes()[at - 1].is_ascii_whitespace() {
+            continue; // e.g. data-src
+        }
+        let Some(after) = tag[at + 3..].trim_start().strip_prefix('=') else { continue };
+        let after = after.trim_start();
+        let Some(quote) = after.chars().next().filter(|c| *c == '"' || *c == '\'') else { continue };
+        return after[1..].split(quote).next();
+    }
+    None
+}
+
+/// Extracts the 11-char video id from pasted YouTube embed code (`<iframe src="...">`),
+/// or from a watch / youtu.be / embed / shorts / live link, or a bare id.
+pub fn youtube_id(input: &str) -> Option<String> {
+    let mut s = input.trim();
+    if s.contains('<') {
+        s = iframe_src(s)?.trim();
+    }
+    if valid_yt_id(s) {
+        return Some(s.to_string());
+    }
+    let rest = s
+        .strip_prefix("https://")
+        .or_else(|| s.strip_prefix("http://"))
+        .or_else(|| s.strip_prefix("//"))?;
+    let (host, path) = rest.split_once('/')?;
+    let host = host.trim_start_matches("www.").trim_start_matches("m.");
+    let path = path.split('#').next().unwrap_or("");
+    let id = match host {
+        "youtu.be" => path.split(['?', '&', '/']).next().unwrap_or("").to_string(),
+        "youtube.com" | "youtube-nocookie.com" => {
+            if let Some(q) = path.strip_prefix("watch?") {
+                q.split('&').find_map(|p| p.strip_prefix("v=")).unwrap_or("").to_string()
+            } else {
+                let mut seg = path.split('/');
+                match seg.next() {
+                    Some("embed" | "shorts" | "live" | "v") => {
+                        seg.next().unwrap_or("").split('?').next().unwrap_or("").to_string()
+                    }
+                    _ => String::new(),
+                }
+            }
+        }
+        _ => String::new(),
+    };
+    valid_yt_id(&id).then_some(id)
+}
+
 pub fn status_label(s: &str) -> &'static str {
     match s {
         "draft" => "Draft",
@@ -41,8 +109,14 @@ pub struct ArticleInput {
     pub kind: String,
     /// article | video
     pub media_type: String,
-    /// /uploads/videos/... (only for media_type = video)
+    /// upload | youtube (only for media_type = video)
+    pub video_source: String,
+    /// /uploads/videos/... (only for video_source = upload)
     pub video_path: String,
+    /// what the admin typed (kept to refill the form after an error)
+    pub youtube_url: String,
+    /// 11-char YouTube id parsed from `youtube_url` ("" when invalid / not YouTube)
+    pub youtube_id: String,
     /// filled in by the handler after the file is checked on disk
     pub video_mime: String,
     pub video_size: i64,
@@ -52,6 +126,17 @@ pub struct ArticleInput {
     pub category_ids: Vec<i32>,
     pub sub_category_ids: Vec<i32>,
     pub tag_ids: Vec<i32>,
+}
+
+impl ArticleInput {
+    /// True when the chosen video source has its video (file or YouTube id).
+    pub fn has_video(&self) -> bool {
+        if self.video_source == "youtube" {
+            !self.youtube_id.is_empty()
+        } else {
+            !self.video_path.is_empty()
+        }
+    }
 }
 
 /// Status change applied together with a save.
@@ -87,7 +172,9 @@ pub struct ArticleFull {
     pub body: String,
     pub kind: String,
     pub media_type: String,
+    pub video_source: String,
     pub video_path: String,
+    pub youtube_id: String,
     pub featured_image: String,
     pub featured_image_caption: String,
     pub news_source: String,
@@ -97,6 +184,16 @@ pub struct ArticleFull {
     pub author_name: String,
     pub updated_at: String,
     pub published_at: Option<String>,
+}
+
+impl ArticleFull {
+    pub fn has_video(&self) -> bool {
+        if self.video_source == "youtube" {
+            !self.youtube_id.is_empty()
+        } else {
+            !self.video_path.is_empty()
+        }
+    }
 }
 
 pub struct ListFilter {
@@ -193,7 +290,9 @@ pub async fn status_counts(pool: &MySqlPool, author: Option<i32>) -> Result<Vec<
 pub async fn find(pool: &MySqlPool, id: i32) -> Result<Option<ArticleFull>, sqlx::Error> {
     sqlx::query_as::<_, ArticleFull>(
         "SELECT a.id, a.title, a.summary, a.body, a.kind, a.media_type,
-                COALESCE(v.file_path, '') AS video_path,
+                CASE WHEN v.file_path LIKE 'youtube:%' THEN 'youtube' ELSE 'upload' END AS video_source,
+                CASE WHEN v.file_path LIKE 'youtube:%' THEN '' ELSE COALESCE(v.file_path, '') END AS video_path,
+                CASE WHEN v.file_path LIKE 'youtube:%' THEN SUBSTRING(v.file_path, 9) ELSE '' END AS youtube_id,
                 a.featured_image, a.featured_image_caption,
                 COALESCE(a.news_source, '') AS news_source,
                 a.status, a.review_note, a.author_id, u.name AS author_name,
@@ -246,21 +345,34 @@ async fn replace_links(tx: &mut Transaction<'_, MySql>, id: i32, input: &Article
 }
 
 /// Keeps the one `article_videos` row in step with the article (none for written articles).
+/// No extra columns: a YouTube video is stored as `file_path = 'youtube:<11-char id>'`
+/// (mime_type '' and size 0); an uploaded video keeps its normal `/uploads/videos/...` path.
 async fn replace_video(tx: &mut Transaction<'_, MySql>, id: i32, input: &ArticleInput) -> Result<(), sqlx::Error> {
-    if input.media_type == "video" && !input.video_path.is_empty() {
-        sqlx::query(
-            "INSERT INTO article_videos (article_id, file_path, mime_type, size_bytes) VALUES (?, ?, ?, ?)
-             ON DUPLICATE KEY UPDATE file_path = VALUES(file_path), mime_type = VALUES(mime_type),
-                                     size_bytes = VALUES(size_bytes)",
-        )
-        .bind(id)
-        .bind(&input.video_path)
-        .bind(&input.video_mime)
-        .bind(input.video_size)
-        .execute(&mut **tx)
-        .await?;
+    let stored = if input.media_type != "video" {
+        None
+    } else if input.video_source == "youtube" {
+        (!input.youtube_id.is_empty()).then(|| (format!("youtube:{}", input.youtube_id), String::new(), 0i64))
     } else {
-        sqlx::query("DELETE FROM article_videos WHERE article_id = ?").bind(id).execute(&mut **tx).await?;
+        (!input.video_path.is_empty()).then(|| (input.video_path.clone(), input.video_mime.clone(), input.video_size))
+    };
+
+    match stored {
+        Some((path, mime, size)) => {
+            sqlx::query(
+                "INSERT INTO article_videos (article_id, file_path, mime_type, size_bytes) VALUES (?, ?, ?, ?)
+                 ON DUPLICATE KEY UPDATE file_path = VALUES(file_path), mime_type = VALUES(mime_type),
+                                         size_bytes = VALUES(size_bytes)",
+            )
+            .bind(id)
+            .bind(path)
+            .bind(mime)
+            .bind(size)
+            .execute(&mut **tx)
+            .await?;
+        }
+        None => {
+            sqlx::query("DELETE FROM article_videos WHERE article_id = ?").bind(id).execute(&mut **tx).await?;
+        }
     }
     Ok(())
 }

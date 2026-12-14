@@ -25,10 +25,14 @@ pub struct VideoCard {
     pub media_type: String,
     pub view_count: i32,
     pub published_at: Option<String>,
-    /// absolute URL of the video file
+    /// "upload" or "youtube"
+    pub video_source: String,
+    /// absolute URL of the video file ("" for YouTube videos)
     pub video_url: String,
-    /// video/mp4 or video/webm
+    /// video/mp4 or video/webm ("" for YouTube videos)
     pub video_mime: String,
+    /// 11-char YouTube id ("" for uploaded videos)
+    pub youtube_id: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -65,7 +69,10 @@ pub struct VideosByCategory {
 
 const VIDEO_CARD: &str = "a.id, a.title, a.slug, a.summary, a.featured_image, a.featured_image_caption, a.kind, a.media_type, a.view_count,
                           DATE_FORMAT(a.published_at, '%Y-%m-%dT%H:%i:%s') AS published_at,
-                          v.file_path AS video_url, v.mime_type AS video_mime";
+                          CASE WHEN v.file_path LIKE 'youtube:%' THEN 'youtube' ELSE 'upload' END AS video_source,
+                          CASE WHEN v.file_path LIKE 'youtube:%' THEN '' ELSE v.file_path END AS video_url,
+                          CASE WHEN v.file_path LIKE 'youtube:%' THEN '' ELSE v.mime_type END AS video_mime,
+                          CASE WHEN v.file_path LIKE 'youtube:%' THEN SUBSTRING(v.file_path, 9) ELSE '' END AS youtube_id";
 
 const FROM_VIDEOS: &str =
     " FROM articles a JOIN article_videos v ON v.article_id = a.id WHERE a.status = 'published' AND a.media_type = 'video'";
@@ -98,6 +105,10 @@ fn absolute(base: &str, mut c: VideoCard) -> VideoCard {
     }
     if c.video_url.starts_with('/') {
         c.video_url = format!("{base}{}", c.video_url);
+    }
+    // a YouTube video without a poster uses its YouTube thumbnail
+    if c.featured_image.is_empty() && !c.youtube_id.is_empty() {
+        c.featured_image = format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", c.youtube_id);
     }
     c
 }

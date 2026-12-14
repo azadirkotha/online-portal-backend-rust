@@ -45,7 +45,7 @@
     fileInput.value = '';
   });
 
-  // ---- content type + video upload ----
+  // ---- content type + video (upload or YouTube) ----
   // (kept above the TinyMCE section: it must work even if the rich-text editor fails to load)
   const mediaSel = document.getElementById('media-type');
   const videoField = document.getElementById('video-field');
@@ -56,6 +56,14 @@
   const vPreview = document.getElementById('video-preview');
   const vBar = document.getElementById('video-progress');
   const vStatus = document.getElementById('video-status');
+
+  // video source: uploaded file or YouTube link
+  const srcSel = document.getElementById('video-source');
+  const upBox = document.getElementById('video-upload-box');
+  const ytBox = document.getElementById('video-youtube-box');
+  const ytIn = document.getElementById('youtube-url');
+  const ytPrev = document.getElementById('youtube-preview');
+  const ytStatus = document.getElementById('youtube-status');
 
   // XMLHttpRequest instead of fetch: it reports upload progress.
   function uploadVideo(file, onProgress) {
@@ -87,9 +95,53 @@
     else { vPreview.removeAttribute('src'); vPreview.hidden = true; vRemove.hidden = true; }
   };
 
+  // Same rules as the server (models::article::youtube_id): pasted <iframe> embed code,
+  // or a watch / youtu.be / embed / shorts / live link, or a bare id.
+  function ytId(v) {
+    v = (v || '').trim();
+    if (v.includes('<')) {
+      const m0 = v.match(/<iframe[^>]*\ssrc\s*=\s*(["'])(.*?)\1/i);
+      v = m0 ? m0[2].trim() : '';
+    }
+    if (v.startsWith('//')) v = 'https:' + v;
+    if (/^[\w-]{11}$/.test(v)) return v;
+    const m = v.match(/^https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?(?:.*&)?v=|embed\/|shorts\/|live\/|v\/)|youtu\.be\/|youtube-nocookie\.com\/embed\/)([\w-]{11})/);
+    return m ? m[1] : '';
+  }
+
+  const syncVideoSource = () => {
+    if (!srcSel || !upBox || !ytBox) return;
+    const yt = srcSel.value === 'youtube';
+    upBox.hidden = yt;
+    ytBox.hidden = !yt;
+  };
+
+  const syncYtPreview = () => {
+    if (!ytIn || !ytPrev) return;
+    const raw = ytIn.value.trim();
+    const id = ytId(raw);
+    ytPrev.hidden = !id;
+    if (id) {
+      const src = 'https://www.youtube-nocookie.com/embed/' + id;
+      if (ytPrev.getAttribute('src') !== src) ytPrev.src = src;
+    } else {
+      ytPrev.removeAttribute('src');
+    }
+    if (ytStatus) {
+      ytStatus.textContent = raw && !id
+        ? 'That does not look like a valid YouTube embed code or link.'
+        : 'On YouTube choose Share → Embed → Copy, then paste it here. A plain video link also works. The story text below is optional for a video.';
+    }
+  };
+
   if (mediaSel && videoField) {
     mediaSel.addEventListener('change', () => { videoField.hidden = mediaSel.value !== 'video'; });
   }
+  if (srcSel) srcSel.addEventListener('change', syncVideoSource);
+  if (ytIn) ytIn.addEventListener('input', syncYtPreview);
+  syncVideoSource();
+  syncYtPreview();
+
   if (vPick) vPick.addEventListener('click', () => vFile.click());
   if (vRemove) vRemove.addEventListener('click', () => { showVideo(''); vStatus.textContent = ''; });
   if (vFile) vFile.addEventListener('change', async () => {

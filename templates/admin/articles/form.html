@@ -36,16 +36,30 @@
         </div>
 
         <div class="field" id="video-field" {% if values.media_type != "video" %}hidden{% endif %}>
-          <label>Video file</label>
-          <input type="hidden" name="video_path" id="video-path" value="{{ values.video_path }}">
-          <video id="video-preview" controls preload="metadata" style="max-width:100%;max-height:360px" {% if values.video_path.is_empty() %}hidden{% else %}src="{{ values.video_path }}"{% endif %}></video>
-          <input type="file" id="video-file" accept="video/mp4,video/webm" hidden>
-          <div class="actions wrap">
-            <button type="button" class="btn btn-secondary btn-sm" id="video-pick">Choose video</button>
-            <button type="button" class="btn btn-secondary btn-sm" id="video-remove" {% if values.video_path.is_empty() %}hidden{% endif %}>Remove</button>
+          <label for="video-source">Video source</label>
+          <select name="video_source" id="video-source">
+            <option value="upload" {% if values.video_source != "youtube" %}selected{% endif %}>Upload a video file</option>
+            <option value="youtube" {% if values.video_source == "youtube" %}selected{% endif %}>YouTube link</option>
+          </select>
+
+          <div id="video-upload-box" {% if values.video_source == "youtube" %}hidden{% endif %}>
+            <input type="hidden" name="video_path" id="video-path" value="{{ values.video_path }}">
+            <video id="video-preview" controls preload="metadata" style="max-width:100%;max-height:360px" {% if values.video_path.is_empty() %}hidden{% else %}src="{{ values.video_path }}"{% endif %}></video>
+            <input type="file" id="video-file" accept="video/mp4,video/webm" hidden>
+            <div class="actions wrap">
+              <button type="button" class="btn btn-secondary btn-sm" id="video-pick">Choose video</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="video-remove" {% if values.video_path.is_empty() %}hidden{% endif %}>Remove</button>
+            </div>
+            <progress id="video-progress" max="100" value="0" hidden></progress>
+            <p class="hint" id="video-status" role="status">MP4 (H.264 video + AAC audio) or WebM. The story text below is optional for a video.</p>
           </div>
-          <progress id="video-progress" max="100" value="0" hidden></progress>
-          <p class="hint" id="video-status" role="status">MP4 (H.264 video + AAC audio) or WebM. The story text below is optional for a video.</p>
+
+          <div id="video-youtube-box" {% if values.video_source != "youtube" %}hidden{% endif %}>
+            <label for="youtube-url">YouTube embed code</label>
+            <textarea name="youtube_url" id="youtube-url" rows="4" maxlength="2000" spellcheck="false" placeholder='&lt;iframe width="560" height="315" src="https://www.youtube.com/embed/..." ...&gt;&lt;/iframe&gt;'>{{ values.youtube_url }}</textarea>
+            <iframe id="youtube-preview" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" width="100%" height="315" style="max-width:560px;border:0" allowfullscreen {% if values.youtube_id.is_empty() %}hidden{% else %}src="https://www.youtube-nocookie.com/embed/{{ values.youtube_id }}"{% endif %}></iframe>
+            <p class="hint" id="youtube-status" role="status">On YouTube choose Share &rarr; Embed &rarr; Copy, then paste it here. A plain video link also works. The story text below is optional for a video.</p>
+          </div>
         </div>
 
         <div class="field">
@@ -99,7 +113,7 @@
           <label for="featured_image_caption">Photo caption / credit</label>
           <input id="featured_image_caption" type="text" name="featured_image_caption" maxlength="500" value="{{ values.featured_image_caption }}">
         </div>
-        <p class="hint">For a video this photo is the poster shown on cards and before playback.</p>
+        <p class="hint">For a video this photo is the poster shown on cards and before playback. For a YouTube video without a photo, the YouTube thumbnail is used on cards.</p>
       </div>
 
       <div class="card side-card">

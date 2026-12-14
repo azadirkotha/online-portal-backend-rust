@@ -47,7 +47,8 @@ use crate::state::AppState;
 // because the rich-text editor and saved article HTML use inline style attributes.
 // (<video> from our own /uploads is covered by default-src 'self'.)
 const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
-img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self' blob:; \
+img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; \
+frame-src 'self' blob: https://www.youtube-nocookie.com; \
 object-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
 
 pub fn create_routes(state: AppState) -> Router {

@@ -468,8 +468,10 @@ struct DetailRow {
     body: String,
     kind: String,
     media_type: String,
+    video_source: String,
     video_path: String,
     video_mime: String,
+    youtube_id: String,
     featured_image: String,
     featured_image_caption: String,
     published_at: Option<String>,
@@ -491,10 +493,16 @@ pub struct ArticleDetail {
     pub kind: String,
     /// "article" or "video"
     pub media_type: String,
-    /// absolute URL of the video file ("" for written articles)
+    /// "upload" or "youtube" ("upload" for written articles)
+    pub video_source: String,
+    /// absolute URL of the video file ("" for written articles and YouTube videos)
     pub video_url: String,
-    /// video/mp4 or video/webm ("" for written articles)
+    /// video/mp4 or video/webm ("" for written articles and YouTube videos)
     pub video_mime: String,
+    /// 11-char YouTube id ("" unless video_source = youtube)
+    pub youtube_id: String,
+    /// ready-to-use iframe src ("" unless video_source = youtube)
+    pub youtube_embed_url: String,
     pub featured_image: String,
     pub featured_image_caption: String,
     pub published_at: Option<String>,
@@ -542,8 +550,10 @@ pub async fn add_views(pool: &MySqlPool, counts: &HashMap<String, u32>) {
 pub async fn article(pool: &MySqlPool, base: &str, slug: &str) -> Result<Option<ArticleDetail>, sqlx::Error> {
     let row = sqlx::query_as::<_, DetailRow>(
         "SELECT a.id, a.title, a.slug, a.summary, a.body, a.kind, a.media_type,
-                COALESCE(v.file_path, '') AS video_path,
-                COALESCE(v.mime_type, '') AS video_mime,
+                CASE WHEN v.file_path LIKE 'youtube:%' THEN 'youtube' ELSE 'upload' END AS video_source,
+                CASE WHEN v.file_path LIKE 'youtube:%' THEN '' ELSE COALESCE(v.file_path, '') END AS video_path,
+                CASE WHEN v.file_path LIKE 'youtube:%' THEN '' ELSE COALESCE(v.mime_type, '') END AS video_mime,
+                CASE WHEN v.file_path LIKE 'youtube:%' THEN SUBSTRING(v.file_path, 9) ELSE '' END AS youtube_id,
                 a.featured_image, a.featured_image_caption,
                 DATE_FORMAT(a.published_at, '%Y-%m-%dT%H:%i:%s') AS published_at,
                 u.name AS author, u.photo AS author_photo, u.designation AS author_designation, u.bio AS author_bio,
@@ -593,6 +603,13 @@ pub async fn article(pool: &MySqlPool, base: &str, slug: &str) -> Result<Option<
     })
     .collect::<Vec<_>>();
 
+    // computed before `r.youtube_id` is moved into the struct below
+    let youtube_embed_url = if r.youtube_id.is_empty() {
+        String::new()
+    } else {
+        format!("https://www.youtube-nocookie.com/embed/{}", r.youtube_id)
+    };
+
     Ok(Some(ArticleDetail {
         id: r.id,
         title: r.title,
@@ -601,8 +618,11 @@ pub async fn article(pool: &MySqlPool, base: &str, slug: &str) -> Result<Option<
         body: r.body.replace("src=\"/uploads/", &format!("src=\"{base}/uploads/")),
         kind: r.kind,
         media_type: r.media_type,
+        video_source: r.video_source,
         video_url: abs(r.video_path),
         video_mime: r.video_mime,
+        youtube_id: r.youtube_id,
+        youtube_embed_url,
         featured_image: abs(r.featured_image),
         featured_image_caption: r.featured_image_caption,
         published_at: r.published_at,

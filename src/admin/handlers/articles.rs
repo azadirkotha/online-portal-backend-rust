@@ -200,7 +200,11 @@ pub struct ArticleForm {
     #[serde(default)]
     media_type: String, // article | video
     #[serde(default)]
+    video_source: String, // upload | youtube
+    #[serde(default)]
     video_path: String, // set by the video upload, e.g. /uploads/videos/2026/12/x.mp4
+    #[serde(default)]
+    youtube_url: String, // pasted YouTube embed code (<iframe ...>) or link
     #[serde(default)]
     featured_image: String,
     #[serde(default)]
@@ -236,7 +240,15 @@ impl ArticleForm {
         let news_source = self.news_source.split_whitespace().collect::<Vec<_>>().join(" ");
 
         let media_type = article::normalize_media(&self.media_type);
-        let video_path = self.video_path.trim().to_string();
+        let video_source = article::normalize_video_source(&self.video_source);
+        let youtube_url: String = self.youtube_url.trim().chars().take(2000).collect();
+        let youtube_id = if media_type == "video" && video_source == "youtube" {
+            article::youtube_id(&youtube_url).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        // a YouTube video never carries an uploaded file
+        let video_path = if video_source == "youtube" { String::new() } else { self.video_path.trim().to_string() };
 
         let error = if title.is_empty() || title.chars().count() > 255 {
             Some("A title is required (max 255 characters).")
@@ -248,6 +260,8 @@ impl ArticleForm {
             Some("The featured image must be uploaded through the editor.")
         } else if caption.chars().count() > 500 {
             Some("The photo caption is too long (max 500 characters).")
+        } else if media_type == "video" && video_source == "youtube" && !youtube_url.is_empty() && youtube_id.is_empty() {
+            Some("That does not look like a valid YouTube embed code or link.")
         } else if media_type == "video" && !video_path.is_empty() && !uploads::valid_video_path(&video_path) {
             Some("The video must be uploaded through the editor.")
         } else if body.len() > 1_500_000 {
@@ -262,7 +276,10 @@ impl ArticleForm {
             body,
             kind: article::normalize_kind(&self.kind).to_string(),
             media_type: media_type.to_string(),
+            video_source: video_source.to_string(),
             video_path,
+            youtube_url,
+            youtube_id,
             video_mime: String::new(),
             video_size: 0,
             featured_image,
@@ -277,15 +294,15 @@ impl ArticleForm {
 }
 
 /// Extra rules for submitting / publishing (drafts may be incomplete).
-/// A video needs its file; its story text is optional.
-fn incomplete(category_count: usize, media_type: &str, video_path: &str, body: &str) -> Option<&'static str> {
+/// A video needs its file or YouTube link; its story text is optional.
+fn incomplete(category_count: usize, media_type: &str, has_video: bool, body: &str) -> Option<&'static str> {
     if category_count == 0 {
         Some("Select at least one category before submitting or publishing.")
     } else if media_type == "video" {
-        if video_path.is_empty() {
-            Some("Upload a video before submitting or publishing.")
-        } else {
+        if has_video {
             None
+        } else {
+            Some("Add a video (upload a file or paste a YouTube embed code) before submitting or publishing.")
         }
     } else if sanitize::plain_text(body).trim().is_empty() && !body.contains("<img") {
         Some("The article body is empty.")
@@ -295,9 +312,9 @@ fn incomplete(category_count: usize, media_type: &str, video_path: &str, body: &
 }
 
 /// Checks the uploaded video exists on disk and records its type and size.
-/// A stale video path on a written article is dropped.
+/// A stale video path on a written article is dropped. YouTube videos have no file to check.
 async fn attach_video(state: &AppState, input: &mut ArticleInput) -> Option<&'static str> {
-    if input.media_type != "video" || input.video_path.is_empty() {
+    if input.media_type != "video" || input.video_source == "youtube" || input.video_path.is_empty() {
         input.video_path.clear();
         input.video_mime.clear();
         input.video_size = 0;
@@ -580,7 +597,12 @@ pub async fn new_form(
     if !can_write(&admin) {
         return forbidden();
     }
-    let values = ArticleInput { kind: "news".into(), media_type: "article".into(), ..Default::default() };
+    let values = ArticleInput {
+        kind: "news".into(),
+        media_type: "article".into(),
+        video_source: "upload".into(),
+        ..Default::default()
+    };
     form_page(&state.db_pool, &session, &admin, None, "draft", "", values, None).await
 }
 
@@ -606,7 +628,7 @@ pub async fn create(
 
     let (mut input, mut error) = f.parse();
     if error.is_none() && transition != Transition::Keep {
-        error = incomplete(input.category_ids.len(), &input.media_type, &input.video_path, &input.body);
+        error = incomplete(input.category_ids.len(), &input.media_type, input.has_video(), &input.body);
     }
     if error.is_none() {
         error = attach_video(&state, &mut input).await;
@@ -668,7 +690,17 @@ pub async fn edit_form(
         body: art.body.clone(),
         kind: art.kind.clone(),
         media_type: art.media_type.clone(),
+        video_source: art.video_source.clone(),
         video_path: art.video_path.clone(),
+        youtube_url: if art.youtube_id.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "<iframe width=\"560\" height=\"315\" src=\"https://www.youtube-nocookie.com/embed/{}\" frameborder=\"0\" allowfullscreen></iframe>",
+                art.youtube_id
+            )
+        },
+        youtube_id: art.youtube_id.clone(),
         video_mime: String::new(),
         video_size: 0,
         featured_image: art.featured_image.clone(),
@@ -705,7 +737,7 @@ pub async fn update(
 
     let (mut input, mut error) = f.parse();
     if error.is_none() && transition != Transition::Keep {
-        error = incomplete(input.category_ids.len(), &input.media_type, &input.video_path, &input.body);
+        error = incomplete(input.category_ids.len(), &input.media_type, input.has_video(), &input.body);
     }
     if error.is_none() {
         error = attach_video(&state, &mut input).await;
@@ -807,7 +839,7 @@ pub async fn submit(
         Ok(s) => s,
         Err(e) => return internal_error(e),
     };
-    if let Some(msg) = incomplete(linked.0.len(), &art.media_type, &art.video_path, &art.body) {
+    if let Some(msg) = incomplete(linked.0.len(), &art.media_type, art.has_video(), &art.body) {
         flash(&session, msg).await;
         return to_show(id);
     }
@@ -837,7 +869,7 @@ pub async fn publish(
         Ok(s) => s,
         Err(e) => return internal_error(e),
     };
-    if let Some(msg) = incomplete(linked.0.len(), &art.media_type, &art.video_path, &art.body) {
+    if let Some(msg) = incomplete(linked.0.len(), &art.media_type, art.has_video(), &art.body) {
         flash(&session, msg).await;
         return to_show(id);
     }
@@ -921,7 +953,7 @@ pub async fn delete(
     }
     match article::delete(&state.db_pool, id).await {
         Ok(_) => {
-            // the article_videos row is gone (cascade); remove the file too
+            // the article_videos row is gone (cascade); remove the file too (YouTube has none)
             drop_video_file(&state, &art.video_path).await;
             flash(&session, "Article deleted.").await;
             Redirect::to("/articles").into_response()
